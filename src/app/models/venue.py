@@ -6,11 +6,21 @@ from app.core.db import Base
 from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, Text, Time
 from sqlalchemy.orm import Mapped, mapped_column
 
+# Match Python's str.strip() whitespace even under PostgreSQL's C locale.
+_NON_WHITESPACE = (
+    r"[^\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680"
+    r"\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]"
+)
+
 
 class Venue(Base):
     __tablename__ = "venues"
     __table_args__ = (
         CheckConstraint("btrim(name) <> ''", name="ck_venues_name"),
+        CheckConstraint(
+            f"address_line ~ '{_NON_WHITESPACE}'", name="ck_venues_address_line"
+        ),
+        CheckConstraint(f"city ~ '{_NON_WHITESPACE}'", name="ck_venues_city"),
         CheckConstraint(
             "default_slot_duration_minutes > 0",
             name="ck_venues_slot_duration",

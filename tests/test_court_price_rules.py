@@ -1,0 +1,110 @@
+"""Set TEST_DATABASE_URI to a dedicated test database (postgresql+psycopg://...).
+From Backend run:
+    DATABASE_URI="$TEST_DATABASE_URI" uv run alembic upgrade head
+    uv run python -m unittest discover -s tests
+"""
+
+import os
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import psycopg
+
+INSERT_RULE = """
+    INSERT INTO court_price_rules (court_id, weekday, start_minute, end_minute, price_paise)
+    VALUES (%s, 0, %s, %s, %s)
+"""
+
+
+class CourtPriceRuleTests(unittest.TestCase):
+    def setUp(self):
+        uri = os.environ.get("TEST_DATABASE_URI")
+        if not uri:
+            self.skipTest(
+                "Set TEST_DATABASE_URI to a migrated PostgreSQL test database"
+            )
+        self.dsn = uri.replace("postgresql+psycopg://", "postgresql://", 1)
+        self.db = self.enterContext(psycopg.connect(self.dsn, autocommit=True))
+        token = uuid4()
+        phone = f"+1{token.int % 10**14:014d}"
+        with self.db.transaction():
+            (owner_id,) = self.db.execute(
+                """INSERT INTO users (name, age, email, phone_number, password_hash)
+                   VALUES ('Test owner', 25, %s, %s, 'test') RETURNING id""",
+                (f"{token.hex}@example.invalid", phone),
+            ).fetchone()
+            (venue_id,) = self.db.execute(
+                """INSERT INTO venues (owner_id, name, address_line, city, phone_number,
+                          opens_at, closes_at, default_slot_duration_minutes, base_price_paise)
+                   VALUES (%s, 'Test venue', '1 Road', 'Pune', %s, '08:00', '20:00', 60, 500)
+                   RETURNING id""",
+                (owner_id, phone),
+            ).fetchone()
+            (self.court_id,) = self.db.execute(
+                """INSERT INTO courts (venue_id, name, max_players)
+                   VALUES (%s, 'Test court', 4) RETURNING id""",
+                (venue_id,),
+            ).fetchone()
+        # Cleanups run in reverse order. Deleting the court also removes its prices.
+        self.addCleanup(self.db.execute, "DELETE FROM users WHERE id = %s", (owner_id,))
+        self.addCleanup(
+            self.db.execute, "DELETE FROM venues WHERE id = %s", (venue_id,)
+        )
+        self.addCleanup(
+            self.db.execute, "DELETE FROM courts WHERE id = %s", (self.court_id,)
+        )
+
+    def test_overlapping_writes_allow_one_commit(self):
+        with (
+            psycopg.connect(self.dsn, autocommit=True) as rival,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            rival.execute("SET statement_timeout = '15s'")
+            rival_pid = rival.info.backend_pid
+            with self.db.transaction():
+                self.db.execute(INSERT_RULE, (self.court_id, 600, 660, 500))
+                attempt = pool.submit(
+                    rival.execute, INSERT_RULE, (self.court_id, 630, 690, 700)
+                )
+                # Hold the first write open until PostgreSQL sees the second writer waiting.
+                deadline = time.monotonic() + 10
+                while not self.db.execute(
+                    "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))",
+                    (rival_pid,),
+                ).fetchone()[0]:
+                    if attempt.done():
+                        attempt.result()
+                        self.fail(
+                            "Both overlapping writes proceeded before the first commit"
+                        )
+                    if time.monotonic() >= deadline:
+                        self.fail("The second writer never waited for the first")
+                    time.sleep(0.01)
+
+            with self.assertRaises(psycopg.errors.ExclusionViolation) as error:
+                attempt.result()
+            self.assertEqual(
+                error.exception.diag.constraint_name, "ex_court_price_rules_no_overlap"
+            )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT start_minute, end_minute, price_paise FROM court_price_rules WHERE court_id = %s",
+                (self.court_id,),
+            ).fetchall(),
+            [(600, 660, 500)],
+        )
+
+    def test_adjacent_windows_switch_to_zero_at_boundary(self):
+        self.db.execute(INSERT_RULE, (self.court_id, 600, 660, 500))
+        self.db.execute(INSERT_RULE, (self.court_id, 660, 720, 0))
+        for minute, expected in ((659, [(500,)]), (660, [(0,)]), (720, [])):
+            with self.subTest(minute=minute):
+                prices = self.db.execute(
+                    """SELECT price_paise FROM court_price_rules
+                       WHERE court_id = %s AND weekday = 0
+                         AND int4range(start_minute, end_minute) @> %s::integer""",
+                    (self.court_id, minute),
+                ).fetchall()
+                self.assertEqual(prices, expected)
