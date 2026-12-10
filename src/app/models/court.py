@@ -5,12 +5,15 @@ from sqlalchemy import CheckConstraint, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 
+from .venue import _NON_WHITESPACE
+
+
 class Court(Base):
     """One physical playing space within a venue."""
 
     __tablename__ = "courts"
     __table_args__ = (
-        CheckConstraint("btrim(name) <> ''", name="ck_courts_name"),
+        CheckConstraint(f"name ~ '{_NON_WHITESPACE}'", name="ck_courts_name"),
         CheckConstraint("max_players > 0", name="ck_courts_max_players"),
         CheckConstraint("slot_duration_minutes > 0", name="ck_courts_slot_duration"),
         CheckConstraint("base_price_paise >= 0", name="ck_courts_base_price"),

@@ -16,7 +16,7 @@ _NON_WHITESPACE = (
 class Venue(Base):
     __tablename__ = "venues"
     __table_args__ = (
-        CheckConstraint("btrim(name) <> ''", name="ck_venues_name"),
+        CheckConstraint(f"name ~ '{_NON_WHITESPACE}'", name="ck_venues_name"),
         CheckConstraint(
             f"address_line ~ '{_NON_WHITESPACE}'", name="ck_venues_address_line"
         ),
@@ -42,6 +42,7 @@ class Venue(Base):
     address_line: Mapped[str] = mapped_column(String(255), nullable=False)
     city: Mapped[str] = mapped_column(String(100), nullable=False)
     phone_number: Mapped[str] = mapped_column(String(16), nullable=False)
+    maps_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     additional_details: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     timezone: Mapped[str] = mapped_column(

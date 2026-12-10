@@ -18,7 +18,7 @@ INSERT_RULE = """
 """
 
 
-class CourtPriceRuleTests(unittest.TestCase):
+class CourtDatabaseCase(unittest.TestCase):
     def setUp(self):
         uri = os.environ.get("TEST_DATABASE_URI")
         if not uri:
@@ -42,6 +42,7 @@ class CourtPriceRuleTests(unittest.TestCase):
                    RETURNING id""",
                 (owner_id, phone),
             ).fetchone()
+            self.venue_id = venue_id
             (self.court_id,) = self.db.execute(
                 """INSERT INTO courts (venue_id, name, max_players)
                    VALUES (%s, 'Test court', 4) RETURNING id""",
@@ -56,6 +57,36 @@ class CourtPriceRuleTests(unittest.TestCase):
             self.db.execute, "DELETE FROM courts WHERE id = %s", (self.court_id,)
         )
 
+
+class VenueStorageTests(CourtDatabaseCase):
+    def test_blank_names_rejected(self):
+        for table, row_id in (("venues", self.venue_id), ("courts", self.court_id)):
+            with self.subTest(table=table), self.assertRaises(psycopg.errors.CheckViolation) as error:
+                self.db.execute(f"UPDATE {table} SET name = %s WHERE id = %s", ("\t", row_id))
+            self.assertEqual(error.exception.diag.constraint_name, f"ck_{table}_name")
+
+    def test_map_url_survives_create_and_edit(self):
+        from app.schemas.venue import VenueUpdateRequest
+
+        first = "https://maps.app.goo.gl/first"
+        second = str(VenueUpdateRequest(maps_url="https://maps.app.goo.gl/second").maps_url)
+        with self.db.transaction():
+            (copy_id,) = self.db.execute(
+                """INSERT INTO venues (owner_id, name, address_line, city, phone_number,
+                          opens_at, closes_at, default_slot_duration_minutes, base_price_paise, maps_url)
+                   SELECT owner_id, name, address_line, city, phone_number, opens_at, closes_at,
+                          default_slot_duration_minutes, base_price_paise, %s FROM venues WHERE id = %s
+                   RETURNING id""", (first, self.venue_id)
+            ).fetchone()
+        self.addCleanup(self.db.execute, "DELETE FROM venues WHERE id = %s", (copy_id,))
+        with psycopg.connect(self.dsn) as editor:
+            self.assertEqual(editor.execute("SELECT maps_url FROM venues WHERE id = %s", (copy_id,)).fetchone(), (first,))
+            editor.execute("UPDATE venues SET maps_url = %s WHERE id = %s", (second, copy_id))
+        with psycopg.connect(self.dsn) as reader:
+            self.assertEqual(reader.execute("SELECT maps_url FROM venues WHERE id = %s", (copy_id,)).fetchone(), (second,))
+
+
+class CourtPriceRuleTests(CourtDatabaseCase):
     def test_overlapping_writes_allow_one_commit(self):
         with (
             psycopg.connect(self.dsn, autocommit=True) as rival,
