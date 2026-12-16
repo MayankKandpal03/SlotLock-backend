@@ -12,11 +12,12 @@ dependencies = [
     "pydantic[email]>=2.14.4",
     "pyjwt>=2.15.1",
     "python-multipart>=0.0.34",
-    "sqlalchemy>=2.1.10",
+    "redis>=6.4",
+    "sqlalchemy[asyncio]>=2.1.10",
 ]
 
 [project.scripts]
-app = "app.main:main"
+dev = "app:run"
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14.0"]
