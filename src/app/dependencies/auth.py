@@ -18,6 +18,8 @@ from ..schema import AccessTokenPayload
 from ..service.auth import AuthenticatedUser, validate_access_token
 from .db import DBSession
 
+bearer_scheme = HTTPBearer(auto_error=False)
+
 
 async def rate_limit_auth(request: Request) -> None:
     host = request.client.host if request.client else "unknown"
@@ -42,13 +44,12 @@ async def require_trusted_origin(request: Request) -> None:
 
 
 async def authenticate_request(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     db: DBSession,
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
-    ],
 ) -> AuthenticatedUser:
     if credentials is None:
         raise InvalidSessionError()
+
     return await validate_access_token(db, credentials.credentials)
 
 
@@ -59,19 +60,21 @@ async def get_current_session(identity: Identity) -> AccessTokenPayload:
     return identity.session
 
 
+CurrentSession = Annotated[AccessTokenPayload, Depends(get_current_session)]
+
+
 async def get_current_user(identity: Identity) -> User:
     return identity.user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
-CurrentSession = Annotated[AccessTokenPayload, Depends(get_current_session)]
 
 
-def require_role(*roles: UserRole):
-    """Authorize against the current database role. Services check object scope."""
-    async def check_role(user: CurrentUser) -> User:
-        if user.role not in roles:
+def require_roles(*allowed_roles: UserRole):
+    async def role_checker(current_user: CurrentUser) -> User:
+        if current_user.role not in allowed_roles:
             raise ForbiddenError()
-        return user
 
-    return check_role
+        return current_user
+
+    return role_checker

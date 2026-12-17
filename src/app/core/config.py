@@ -1,4 +1,4 @@
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import (
     AnyHttpUrl,
@@ -23,9 +23,9 @@ class Settings(BaseSettings):
     REDIS_URL: SecretStr
     REDIS_TIMEOUT_SECONDS: PositiveInt = 2
 
-    ACCESS_TOKEN_SECRET: SecretStr = Field(min_length=1)
-    REFRESH_TOKEN_SECRET: SecretStr = Field(min_length=1)
-    ALGORITHM: str
+    ACCESS_TOKEN_SECRET: SecretStr
+    REFRESH_TOKEN_SECRET: SecretStr
+    ALGORITHM: Literal["HS256"] = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: PositiveInt
     REFRESH_TOKEN_EXPIRE_DAYS: PositiveInt
     REFRESH_TOKEN_IDLE_DAYS: PositiveInt = 7
@@ -54,6 +54,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_tokens(self) -> Self:
+        for secret in (self.ACCESS_TOKEN_SECRET, self.REFRESH_TOKEN_SECRET):
+            if len(secret.get_secret_value().strip()) < 32:
+                raise ValueError("Signing keys require at least 32 characters")
         if self.ACCESS_TOKEN_SECRET == self.REFRESH_TOKEN_SECRET:
             raise ValueError("Access and refresh token secrets must differ")
         refresh_days = min(self.REFRESH_TOKEN_EXPIRE_DAYS, self.REFRESH_TOKEN_IDLE_DAYS)

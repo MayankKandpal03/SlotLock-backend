@@ -71,7 +71,7 @@ async def deliver_password_reset(email: str) -> None:
         logger.error("deliver_password_reset_failed", error=type(exc).__name__)
 
 
-async def reset_password(db: AsyncSession, token: str, new_password: str) -> None:
+async def reset_password(db: AsyncSession, token: str, new_password: str) -> int:
     match = select(User).where(
         User.password_reset_hash == sha256(token.encode()).hexdigest(),
         User.is_active.is_(True),
@@ -92,3 +92,4 @@ async def reset_password(db: AsyncSession, token: str, new_password: str) -> Non
     if user.password_reset_expires_at <= datetime.now(UTC):
         raise InvalidResetError()
     await _replace_password(db, user, password_hash)
+    return user.id

@@ -1,6 +1,8 @@
 import asyncio
 import secrets
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from threading import BoundedSemaphore
 
 import jwt
 from pwdlib import PasswordHash
@@ -11,22 +13,29 @@ from .errors import UnavailableError
 
 password_hasher = PasswordHash.recommended()
 dummy_password = password_hasher.hash(secrets.token_urlsafe(32))
+_password_slots = BoundedSemaphore(2)
+
+
+def _call_hasher[T](operation: Callable[..., T], *args: str) -> T:
+    # Cancellation of the awaiting request must not free a slot mid-hash.
+    if not _password_slots.acquire(timeout=10):
+        raise UnavailableError()
+    try:
+        return operation(*args)
+    except PwdlibError as exc:
+        raise UnavailableError() from exc
+    finally:
+        _password_slots.release()
 
 
 async def hash_password(password: str) -> str:
-    try:
-        return await asyncio.to_thread(password_hasher.hash, password)
-    except PwdlibError as exc:
-        raise UnavailableError() from exc
+    return await asyncio.to_thread(_call_hasher, password_hasher.hash, password)
 
 
 async def verify_password(plain_password: str, hashed_password: str) -> bool:
-    try:
-        return await asyncio.to_thread(
-            password_hasher.verify, plain_password, hashed_password
-        )
-    except PwdlibError as exc:
-        raise UnavailableError() from exc
+    return await asyncio.to_thread(
+        _call_hasher, password_hasher.verify, plain_password, hashed_password
+    )
 
 
 def create_access_token(user_id: int, session_id: str) -> str:

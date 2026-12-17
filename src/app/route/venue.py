@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, Query
 
-from ..dependencies.auth import CurrentUser, require_role
+from ..dependencies.auth import CurrentUser, require_roles
 from ..dependencies.db import DBSession
 from ..model import User, UserRole
 from ..schema.common import Id, PageRequest
@@ -20,9 +20,9 @@ from ..schema.venue import (
 from ..service import rules, venue
 
 router = APIRouter(prefix="/venues", tags=["Venues"])
-Owner = Annotated[User, Depends(require_role(UserRole.OWNER))]
-Manager = Annotated[User, Depends(require_role(UserRole.OWNER, UserRole.STAFF))]
-Customer = Annotated[User, Depends(require_role(UserRole.USER))]
+Owner = Annotated[User, Depends(require_roles(UserRole.OWNER))]
+Manager = Annotated[User, Depends(require_roles(UserRole.OWNER, UserRole.STAFF))]
+Customer = Annotated[User, Depends(require_roles(UserRole.USER))]
 
 EXAMPLE = """pricing:
   base_paise: 80000

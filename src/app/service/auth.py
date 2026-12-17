@@ -91,7 +91,7 @@ def _tokens(session: RefreshSession, user: User) -> LoginTokens:
         refresh_token=create_refresh_token(
             session.user_id, session.id, session.sliding_expiry, session.version
         ),
-        refresh_expires_at=session.sliding_expiry,
+        refresh_expires_at=session.sliding_expiry.astimezone(UTC),
     )
 
 
@@ -208,6 +208,20 @@ def _refresh_payload(token: str) -> RefreshTokenPayload:
         )
     except ValueError as exc:
         raise InvalidSessionError() from exc
+
+
+def refresh_cookie_matches(
+    token: str | None, user_id: int, session_id: str | None = None
+) -> bool:
+    if not token:
+        return False
+    try:
+        payload = _refresh_payload(token)
+    except InvalidSessionError:
+        return False
+    return payload.user_id == user_id and (
+        session_id is None or payload.jti == session_id
+    )
 
 
 async def rotate_access_token(

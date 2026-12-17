@@ -34,16 +34,11 @@ from ..schema import (
 )
 from ..service import auth, password
 
-
-async def _no_store(response: Response) -> None:
-    response.headers["Cache-Control"] = "no-store"
-
-
-profile_router = APIRouter(tags=["Authentication"], dependencies=[Depends(_no_store)])
+profile_router = APIRouter(tags=["Authentication"])
 router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
-    dependencies=[Depends(rate_limit_auth), Depends(_no_store)],
+    dependencies=[Depends(rate_limit_auth)],
 )
 RefreshCookie = Annotated[str | None, Cookie(alias="refresh_token")]
 
@@ -144,10 +139,14 @@ async def logout(
 
 @router.post("/logout_all", status_code=status.HTTP_204_NO_CONTENT)
 async def logout_all(
-    db: DBSession, session: CurrentSession, response: Response
+    db: DBSession,
+    session: CurrentSession,
+    response: Response,
+    refresh_token: RefreshCookie = None,
 ) -> None:
     await auth.logout_sessions(db, session.user_id)
-    response.delete_cookie(**COOKIE_OPTIONS)
+    if auth.refresh_cookie_matches(refresh_token, session.user_id):
+        response.delete_cookie(**COOKIE_OPTIONS)
 
 
 @router.post("/logout_others", status_code=status.HTTP_204_NO_CONTENT)
@@ -170,9 +169,10 @@ async def delete_session(
     session_id: Annotated[
         str, Path(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     ],
+    refresh_token: RefreshCookie = None,
 ) -> None:
     await auth.revoke_session(db, session.user_id, session_id)
-    if session_id == session.sid:
+    if auth.refresh_cookie_matches(refresh_token, session.user_id, session_id):
         response.delete_cookie(**COOKIE_OPTIONS)
 
 
@@ -203,7 +203,11 @@ async def forgot_password(
 
 @router.post("/reset_password", status_code=status.HTTP_204_NO_CONTENT)
 async def reset_password(
-    db: DBSession, data: ResetPasswordRequest, response: Response
+    db: DBSession,
+    data: ResetPasswordRequest,
+    response: Response,
+    refresh_token: RefreshCookie = None,
 ) -> None:
-    await password.reset_password(db, data.token, data.new_password)
-    response.delete_cookie(**COOKIE_OPTIONS)
+    user_id = await password.reset_password(db, data.token, data.new_password)
+    if auth.refresh_cookie_matches(refresh_token, user_id):
+        response.delete_cookie(**COOKIE_OPTIONS)
