@@ -48,4 +48,4 @@
 
 ### Task 6: Operations and handoff
 
-- [ ] Add expired receipt cleanup, static CI and operational alert rules. Update README.md, SECURITY.md, workspace notes and progress. Inspect migration and router wiring, inspect diffs for sensitive material, commit and publish. Leave live migration and Swagger verification to the operator.
+- [x] Add expired receipt cleanup, static CI and operational alert rules. Update README.md, SECURITY.md, workspace notes and progress. Inspect migration and router wiring, inspect diffs for sensitive material, commit and publish. Leave live migration and Swagger verification to the operator.

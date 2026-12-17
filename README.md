@@ -53,3 +53,125 @@ returns 202 and schedules delivery in the application process. Check error logs
 for delivery failures. Restarting the server can interrupt pending deliveries.
 The link targets `APP_URL/reset-password?token=…` and expires after 15 minutes.
 The frontend submits `token` and `new_password` to `POST /auth/reset_password`.
+
+## Migrations
+
+Use PostgreSQL 13+ with the ability to install `btree_gist` or ask the database
+operator to install it first. Run migrations before serving requests.
+The revision chain in **this checkout** is:
+
+| Revision | Changes |
+| --- | --- |
+| `0020de942548` | Existing users and refresh sessions |
+| `7ac11e5b934a` | Venues, courts, venue staff, versioned policies, hold receipts, bookings and idempotency keys. Adds the partial GiST exclusion constraint and pagination indexes. |
+| `81b5742f73c6` | Unique originating hold UUID on bookings, including cancelled bookings. Assigns synthetic IDs to any rows predating this column. |
+
+If a previous database reports a different initial revision (older notes mention
+`dda8ac389478`), reconcile its migration history and schema before upgrading.
+Do not blindly stamp a database. The booking downgrade removes booking data.
+Back up first. No migration runs automatically at application startup.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Client --> API[FastAPI routes]
+  API --> Auth[Bearer identity and roles]
+  Auth --> PG[(PostgreSQL)]
+  API --> Services[Venue, rules, hold and booking services]
+  Services --> Domain[Local slots and money decisions]
+  Services --> PG
+  Services --> Redis[(Redis bucket and hold keys)]
+  Worker[Scheduled receipt cleanup] --> PG
+```
+
+The [design](docs/superpowers/specs/2026-12-17-slotlock-design.md) records the
+storage tradeoffs. The [plan](docs/superpowers/plans/2026-12-17-slotlock-backend.md)
+tracks the implementation. See the [file guide](docs/backend.md) and
+[security notes](SECURITY.md) for transaction and authorization details.
+
+## Swagger walkthrough
+
+Open `/docs`. Use separate browser profiles for simultaneous logins so the
+refresh cookie stays with the correct account. The examples below use the
+existing registration roles `owner` and `user` (customer). The profile ID
+comes from `GET /me`. Supply the access token in **Authorize → HTTPBearer**.
+
+1. Register and log in as an owner. Use `POST /venues` with name, address
+   and an IANA timezone such as `Asia/Kolkata`. Note the returned ID.
+2. Call `POST /venues/{venue_id}/courts` with a name, sport, `slot_minutes`
+   of 60, `opens_at` of `06:00` and `closes_at` of `23:00`. Opening and
+   closing times are local to the same day. Only complete slots are offered.
+3. Publish the following example as **raw YAML** with
+   `POST /venues/{venue_id}/rules`. A venue without a policy returns 409 on
+   availability and holds. The example is never silently assigned.
+
+```yaml
+pricing:
+  base_paise: 80000
+  peak: {days: [fri, sat, sun], from: "18:00", to: "22:00", multiplier: 1.5}
+cancellation:
+  refund_tiers:
+    - {hours_before: 24, refund_pct: 100}
+    - {hours_before: 6, refund_pct: 50}
+    - {hours_before: 0, refund_pct: 0}
+```
+
+4. Use `GET /venues/{venue_id}/rules` for the latest policy or pass
+   `version` to inspect history. Posting another policy creates the next
+   version. Optionally include a top-level integer `version` equal to the
+   next version to reject publication races. Peak windows include their
+   start and exclude their end. Amounts round half up to whole paise.
+5. As a customer, browse `GET /venues`, `GET /venues/{venue_id}` and
+   `GET /courts/{court_id}/availability?date=YYYY-MM-DD` for a future local
+   date. Copy the start and end of one FREE slot, including the offsets, to
+   `POST /holds` with its `court_id`. The quote lasts at most five minutes
+   and expires at the start if sooner. Release early with `DELETE /holds/{hold_id}`.
+6. Use `POST /confirm` with a fresh `Idempotency-Key` (a UUID works), the
+   returned `hold_id` and channel `app`. Omit customer name and phone. A
+   successful retry with the same key and input returns the original 201.
+   A changed request returns 422, an in-flight key or taken slot 409, and
+   an expired or released hold 410.
+7. For assisted bookings the owner invites an existing customer via
+   `POST /venues/{venue_id}/staff` with `user_id`. The invitee calls
+   `POST /venues/{venue_id}/staff/accept`. Verify the role with `GET /me`.
+   Staff or the owner can hold at that venue and confirm with `call`,
+   `whatsapp` or `walkin`, plus `customer_name` and `customer_phone`.
+   A manager completing a customer's own hold must keep the app channel.
+8. Inspect `GET /bookings` with optional venue_id, court_id, local date and
+   status (CONFIRMED or CANCELLED). Both lists accept limit and cursor.
+   Pass next_cursor back with the same filters. Detail is available at
+   `GET /bookings/{booking_id}`. Unauthorized detail requests return 404.
+9. Publish a different policy, then use `POST /bookings/{booking_id}/cancel`
+   with a **new** key before the start time. The original policy determines
+   the refund. The slot should become free. The service records the amount
+   without transferring funds. Replaying the confirm key still returns its
+   original snapshot. Read detail for the current state.
+
+## Operations
+
+| Path or command | Behavior |
+| --- | --- |
+| `GET /healthz` | Public process health |
+| `GET /readyz` | PostgreSQL query failure returns 503. Redis failure reports degraded with 200. |
+| `GET /metrics` | Set a separate random `METRICS_TOKEN` of at least 32 characters and use the X-Metrics-Token API key in Swagger. Disabled access returns 403. |
+| `uv run --locked python -m app.worker` | One-shot expired receipt cleanup. Schedule periodically, e.g. every five minutes. Expiry checks work independently of the job. |
+
+Use `HOLD_BUCKET_CAPACITY` (default 5) and `HOLD_REFILL_SECONDS` (default 12
+per token) to tune the shared Redis limiter. On 429 respect Retry-After.
+Use the existing Redis and DB timeout settings. Keep clocks synchronized.
+HTTP responses carry X-Request-ID. The Prometheus series include
+`slotlock_requests_total` by route and status (including 409 and 429),
+`slotlock_request_seconds`, `slotlock_holds_total`, `slotlock_confirms_total`
+and `slotlock_redis_failures_total`. Scrape one process per instance.
+Load [ops/alerts.yml](ops/alerts.yml) into Prometheus and tune the example
+thresholds against traffic.
+
+## Delivery status
+
+The static workflow targets Ruff and mypy. No automated tests, load runs,
+Docker or frontend changes are included in this delivery. Apply migrations
+to the intended database and manually verify through Swagger, including
+concurrent confirms and Redis degradation, before relying on the API.
+Container publishing, VPS deployment and measured performance results
+remain pending. Recurrence and UPI advances are stretch features.
