@@ -35,7 +35,7 @@
 
 ### Task 3: Venues and policies
 
-- [x] Create schema/{venue,rules}.py, domain/rules.py and service/{venue,rules}.py. Implement venue and court setup, staff scope, keyset list and detail, and immutable YAML publication serialized on the venue. Expose route/venue.py. Reject malformed policies and return versioned decisions.
+- [x] Create schema/{venue,rules}.py, domain/rules.py and service/{venue,rules}.py. Implement venue and court setup, staff invitation, acceptance and owner revocation, keyset list and detail, and immutable YAML publication serialized on the venue. Expose route/venue.py. Reject malformed policies and return versioned decisions.
 - [x] Add schema/common.py and service/pagination.py for bounded IDs and opaque (created_at, id) cursors. Register venue routes.
 
 ### Task 4: Availability and holds

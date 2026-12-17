@@ -138,6 +138,9 @@ cancellation:
    Staff or the owner can hold at that venue and confirm with `call`,
    `whatsapp` or `walkin`, plus `customer_name` and `customer_phone`.
    A manager completing a customer's own hold must keep the app channel.
+   The owner can withdraw a pending invitation or revoke membership with
+   `DELETE /venues/{venue_id}/staff/{user_id}`. An accepted staff member
+   returns to the customer role on their next request.
 8. Inspect `GET /bookings` with optional venue_id, court_id, local date and
    status (CONFIRMED or CANCELLED). Both lists accept limit and cursor.
    Pass next_cursor back with the same filters. Detail is available at

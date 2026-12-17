@@ -1,10 +1,15 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..core.errors import ConflictError, ForbiddenError, NotFoundError
+from ..core.errors import (
+    ConflictError,
+    ForbiddenError,
+    InvalidInputError,
+    NotFoundError,
+)
 from ..model import Court, User, UserRole, Venue, VenueStaff
 from ..schema.common import PageRequest
 from ..schema.venue import (
@@ -71,6 +76,13 @@ async def require_management(
 async def create_venue(db: AsyncSession, user: User, data: VenueRequest) -> Venue:
     if user.role != UserRole.OWNER:
         raise ForbiddenError()
+    # Local-date booking filters also evaluate this name in PostgreSQL.
+    supported = await db.scalar(
+        text("SELECT EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = :zone)"),
+        {"zone": data.timezone},
+    )
+    if not supported:
+        raise InvalidInputError("Time zone unavailable in this database")
     venue = Venue(owner_id=user.id, **data.model_dump())
     await _save(db, venue, "Venue already exists")
     return venue
@@ -131,3 +143,20 @@ async def accept_staff(db: AsyncSession, user: User, venue_id: int) -> VenueStaf
     account.role = UserRole.STAFF
     await _save(db, invitation, "Staff already assigned")
     return invitation
+
+
+async def remove_staff(
+    db: AsyncSession, user: User, venue_id: int, user_id: int
+) -> None:
+    venue = await get_venue(db, venue_id)
+    await require_management(db, venue, user, owner_only=True)
+    # Use the same lock order as acceptance. Withdrawing a pending invite must
+    # never change an account's role at another venue.
+    account = await db.get(User, user_id, with_for_update=True, populate_existing=True)
+    membership = await db.get(VenueStaff, (venue_id, user_id), with_for_update=True)
+    if not account or not membership:
+        raise NotFoundError()
+    if membership.accepted_at is not None and account.role == UserRole.STAFF:
+        account.role = UserRole.USER
+    await db.delete(membership)
+    await db.commit()

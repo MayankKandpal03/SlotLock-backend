@@ -20,6 +20,10 @@ class VenueRequest(Input):
     @field_validator("timezone")
     @classmethod
     def valid_timezone(cls, value: str) -> str:
+        if value in {"localtime", "posixrules", "Factory"} or value.startswith(
+            ("right/", "posix/")
+        ):
+            raise ValueError("Use a portable IANA time zone")
         try:
             ZoneInfo(value)
         except (ValueError, ZoneInfoNotFoundError, OSError) as exc:

@@ -103,3 +103,9 @@ async def publish_rules(
     return RulesResponse.model_validate(
         await rules.publish_rules(db, user, venue_id, source)
     )
+
+
+@router.delete("/{venue_id}/staff/{user_id}", status_code=204)
+async def remove_staff(db: DBSession, user: Owner, venue_id: Id, user_id: Id) -> None:
+    """Withdraw an invitation or end staff access at this venue."""
+    await venue.remove_staff(db, user, venue_id, user_id)

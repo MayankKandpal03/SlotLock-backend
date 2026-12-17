@@ -21,7 +21,7 @@ Paths in this table are relative to `src/app/`.
 | `model/venue.py` | Venue, Court, VenueStaff and Ruleset. Acceptance and version uniqueness are enforced by PostgreSQL. |
 | `model/booking.py` | HoldReceipt, Booking, IdempotencyKey, channel/status values, finite range helper, composite FKs and exclusion constraint. |
 | `schema/common.py`, `service/pagination.py` | Bounded identifiers, inputs, local dates, page parameters and descending cursor comparison. |
-| `schema/venue.py`, `service/venue.py` | Court hours and venue input validation, ownership, catalog, staff invitation and acceptance. |
+| `schema/venue.py`, `service/venue.py` | Court hours and venue input validation, ownership, catalog, staff invitation, acceptance and revocation. Venue zones must also be recognized by PostgreSQL. |
 | `schema/rules.py`, `service/rules.py` | Safe bounded YAML loading, typed pricing and refund tiers, immutable publication and version reads. |
 | `domain/__init__.py`, `domain/rules.py` | Pure pricing and refund logic, independent of Redis or PostgreSQL. |
 | `route/venue.py` | Catalog, management, staff and rules endpoints with role dependencies and a sample policy. |

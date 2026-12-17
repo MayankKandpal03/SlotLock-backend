@@ -25,6 +25,7 @@ choosing a deployment policy.
 | Profile and public venue catalog | Any live identity |
 | Create venue, court, staff invitation or policy | Owner role. Existing venue must belong to that owner. |
 | Accept staff invitation | The invited active customer. Acceptance is atomic and limited to one venue. |
+| Withdraw an invitation or remove staff | Only the venue owner. Pending invitations at other venues grant no rights. Removing accepted staff restores the customer role. |
 | Read policies | Venue owner or accepted staff |
 | Customer confirmation | Own receipt and app channel only |
 | Assisted confirmation | Venue owner or accepted staff. A personal offline hold requires a named customer. A customer hold remains tied to its customer. |
