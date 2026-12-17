@@ -7,13 +7,15 @@ from redis.exceptions import RedisError
 
 from ..core import settings
 from ..core.errors import (
+    ForbiddenError,
     InvalidSessionError,
     RateLimitError,
     UnavailableError,
     UntrustedOriginError,
 )
+from ..model import User, UserRole
 from ..schema import AccessTokenPayload
-from ..service.auth import validate_access_token
+from ..service.auth import AuthenticatedUser, validate_access_token
 from .db import DBSession
 
 
@@ -39,15 +41,37 @@ async def require_trusted_origin(request: Request) -> None:
         raise UntrustedOriginError()
 
 
-async def get_current_session(
+async def authenticate_request(
     db: DBSession,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
     ],
-) -> AccessTokenPayload:
+) -> AuthenticatedUser:
     if credentials is None:
         raise InvalidSessionError()
     return await validate_access_token(db, credentials.credentials)
 
 
+Identity = Annotated[AuthenticatedUser, Depends(authenticate_request)]
+
+
+async def get_current_session(identity: Identity) -> AccessTokenPayload:
+    return identity.session
+
+
+async def get_current_user(identity: Identity) -> User:
+    return identity.user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
 CurrentSession = Annotated[AccessTokenPayload, Depends(get_current_session)]
+
+
+def require_role(*roles: UserRole):
+    """Authorize against the current database role. Services check object scope."""
+    async def check_role(user: CurrentUser) -> User:
+        if user.role not in roles:
+            raise ForbiddenError()
+        return user
+
+    return check_role

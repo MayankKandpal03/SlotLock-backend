@@ -8,7 +8,7 @@ from redis.backoff import NoBackoff
 
 from .core import engine, settings
 from .core.errors import register_error_handlers
-from .route.auth import router
+from .route.auth import profile_router, router
 
 
 @asynccontextmanager
@@ -37,3 +37,4 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 app.include_router(router)
+app.include_router(profile_router)

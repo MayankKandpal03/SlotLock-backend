@@ -15,6 +15,7 @@ from ..core import settings
 from ..core.errors import InvalidSessionError, UnavailableError
 from ..dependencies.auth import (
     CurrentSession,
+    CurrentUser,
     rate_limit_auth,
     require_trusted_origin,
 )
@@ -30,6 +31,7 @@ from ..schema import (
     RefreshSessionResponse,
     RegisterRequest,
     ResetPasswordRequest,
+    UserResponse,
 )
 from ..service import auth, password
 
@@ -38,6 +40,7 @@ async def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
+profile_router = APIRouter(tags=["Authentication"], dependencies=[Depends(_no_store)])
 router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
@@ -52,6 +55,17 @@ COOKIE_OPTIONS = {
     "secure": settings.COOKIE_SECURE,
     "samesite": "strict",
 }
+
+
+@profile_router.get("/me")
+async def me(user: CurrentUser) -> UserResponse:
+    return UserResponse.model_validate(user)
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED)
+async def register(db: DBSession, data: RegisterRequest) -> MessageResponse:
+    await auth.register_service(db, data, role=data.role)
+    return MessageResponse(message="Registration request received")
 
 
 @router.post("/register_user", status_code=status.HTTP_202_ACCEPTED)

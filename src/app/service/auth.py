@@ -184,15 +184,21 @@ async def get_active_session(
     return session, user
 
 
-async def validate_access_token(db: AsyncSession, token: str) -> AccessTokenPayload:
+@dataclass(frozen=True, repr=False)
+class AuthenticatedUser:
+    session: AccessTokenPayload
+    user: User
+
+
+async def validate_access_token(db: AsyncSession, token: str) -> AuthenticatedUser:
     try:
         payload = AccessTokenPayload.model_validate(
             decode_token(token, settings.ACCESS_TOKEN_SECRET.get_secret_value())
         )
     except ValueError as exc:
         raise InvalidSessionError() from exc
-    await get_active_session(db, payload.sid, payload.user_id)
-    return payload
+    _, user = await get_active_session(db, payload.sid, payload.user_id)
+    return AuthenticatedUser(payload, user)
 
 
 def _refresh_payload(token: str) -> RefreshTokenPayload:
