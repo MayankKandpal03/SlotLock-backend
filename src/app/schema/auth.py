@@ -61,6 +61,10 @@ class MessageResponse(BaseModel):
 
 
 class ErrorResponse(BaseModel):
+    type: str
+    title: str
+    status: int
+    request_id: str
     success: Literal[False]
     detail: str
     errors: list[dict[str, str]] | None = None

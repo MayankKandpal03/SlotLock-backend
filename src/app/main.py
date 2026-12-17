@@ -8,7 +8,9 @@ from redis.backoff import NoBackoff
 
 from .core import engine, settings
 from .core.errors import register_error_handlers
-from .route.auth import profile_router, router
+from .core.observability import register_observability
+from .route import auth, ops
+from .schema import ErrorResponse
 
 
 @asynccontextmanager
@@ -27,14 +29,29 @@ async def lifespan(app: FastAPI):
         await engine.dispose()
 
 
-app = FastAPI(lifespan=lifespan)
+problem = {
+    "content": {
+        "application/problem+json": {"schema": ErrorResponse.model_json_schema()}
+    }
+}
+app = FastAPI(
+    title="SlotLock",
+    lifespan=lifespan,
+    responses={
+        "4XX": {**problem, "description": "Request failed"},
+        "5XX": {**problem, "description": "Service failure"},
+    },
+)
 register_error_handlers(app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
+    expose_headers=["Retry-After", "X-Request-ID"],
 )
-app.include_router(router)
-app.include_router(profile_router)
+register_observability(app)
+app.include_router(auth.router)
+app.include_router(auth.profile_router)
+app.include_router(ops.router)

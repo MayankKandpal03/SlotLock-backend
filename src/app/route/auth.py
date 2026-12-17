@@ -24,7 +24,6 @@ from ..model import UserRole
 from ..schema import (
     AccessTokenResponse,
     ChangePasswordRequest,
-    ErrorResponse,
     ForgotPasswordRequest,
     LoginRequest,
     MessageResponse,
@@ -45,7 +44,6 @@ router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
     dependencies=[Depends(rate_limit_auth), Depends(_no_store)],
-    responses={"4XX": {"model": ErrorResponse}, "5XX": {"model": ErrorResponse}},
 )
 RefreshCookie = Annotated[str | None, Cookie(alias="refresh_token")]
 COOKIE_OPTIONS = {

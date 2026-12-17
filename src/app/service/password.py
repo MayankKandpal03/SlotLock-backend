@@ -1,4 +1,3 @@
-import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -12,11 +11,10 @@ from ..core.errors import (
     InvalidResetError,
     InvalidSessionError,
 )
+from ..core.observability import logger
 from ..model import User
 from .auth import get_active_session, lock_verified_user, logout_sessions
 from .mailer import send_reset_email
-
-logger = logging.getLogger(__name__)
 
 
 async def _replace_password(
@@ -70,7 +68,7 @@ async def deliver_password_reset(email: str) -> None:
             await request_password_reset(db, email)
     except Exception as exc:  # noqa: BLE001
         # The response has been sent. SMTP and database exceptions may contain secrets.
-        logger.error("deliver_password_reset failed error=%s", type(exc).__name__)
+        logger.error("deliver_password_reset_failed", error=type(exc).__name__)
 
 
 async def reset_password(db: AsyncSession, token: str, new_password: str) -> None:

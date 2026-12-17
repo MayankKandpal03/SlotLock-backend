@@ -1,4 +1,3 @@
-import logging
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
@@ -6,10 +5,26 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-logger = logging.getLogger(__name__)
+from .observability import logger
 
 
 class DomainError(Exception):
+    pass
+
+
+class NotFoundError(DomainError):
+    pass
+
+
+class ConflictError(DomainError):
+    pass
+
+
+class InvalidInputError(DomainError):
+    pass
+
+
+class HoldExpiredError(DomainError):
     pass
 
 
@@ -56,6 +71,10 @@ class RateLimitError(DomainError):
 
 
 ERRORS = {
+    NotFoundError: (404, "Resource not found"),
+    ConflictError: (409, "Request conflict"),
+    InvalidInputError: (422, "Invalid input"),
+    HoldExpiredError: (410, "Hold expired or no longer available"),
     ForbiddenError: (403, "Permission denied"),
     DuplicateUserError: (409, "User already exists"),
     InvalidSessionError: (401, "Invalid or expired session"),
@@ -64,7 +83,7 @@ ERRORS = {
     InvalidResetError: (400, "Invalid or expired reset link"),
     SessionNotFoundError: (404, "Session not found"),
     UntrustedOriginError: (403, "Untrusted origin"),
-    UnavailableError: (503, "Authentication unavailable"),
+    UnavailableError: (503, "Service unavailable"),
     RateLimitError: (429, "Too many requests"),
     RequestValidationError: (422, "Validation error"),
 }
@@ -105,6 +124,11 @@ def _validation_errors(exc: RequestValidationError) -> list[dict[str, str]]:
 async def handle_error(request: Request, exc: Exception) -> JSONResponse:
     status_code, detail = ERRORS.get(type(exc), (500, "Internal server error"))
     headers = {"Cache-Control": "no-store"}
+    if isinstance(exc, (ConflictError, InvalidInputError)) and exc.args:
+        # Only explicit, static messages from the service layer.
+        detail = str(exc)
+    if status_code == 401:
+        headers["WWW-Authenticate"] = "Bearer"
     if isinstance(exc, RateLimitError):
         headers["Retry-After"] = str(exc.retry_after)
     elif isinstance(exc, HTTPException):
@@ -119,16 +143,30 @@ async def handle_error(request: Request, exc: Exception) -> JSONResponse:
     if status_code >= 500:
         endpoint = request.scope.get("endpoint")
         logger.error(
-            "Request failed endpoint=%s.%s error=%s cause=%s",
-            getattr(endpoint, "__module__", "unknown"),
-            getattr(endpoint, "__name__", "unknown"),
-            type(exc).__name__,
-            type(exc.__cause__).__name__,
+            "request_failed",
+            module=getattr(endpoint, "__module__", "unknown"),
+            function=getattr(endpoint, "__name__", "unknown"),
+            error=type(exc).__name__,
+            cause=type(exc.__cause__).__name__,
         )
-    body = {"success": False, "detail": detail}
+    body = {
+        "type": "about:blank",
+        "title": HTTPStatus(status_code).phrase
+        if status_code in HTTPStatus
+        else "Request failed",
+        "status": status_code,
+        "detail": detail,
+        "request_id": request.state.request_id,
+        "success": False,
+    }
     if isinstance(exc, RequestValidationError):
         body["errors"] = _validation_errors(exc)
-    return JSONResponse(body, status_code=status_code, headers=headers)
+    return JSONResponse(
+        body,
+        status_code=status_code,
+        headers=headers,
+        media_type="application/problem+json",
+    )
 
 
 def register_error_handlers(app: FastAPI) -> None:

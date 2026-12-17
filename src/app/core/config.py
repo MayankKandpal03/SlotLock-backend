@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     DATABASE_URI: SecretStr
     DB_TIMEOUT_SECONDS: PositiveInt = 5
 
+    METRICS_TOKEN: SecretStr | None = Field(default=None, min_length=32)
+    HOLD_BUCKET_CAPACITY: int = Field(default=5, ge=1, le=100)
+    HOLD_REFILL_SECONDS: int = Field(default=12, ge=1, le=3600)
+
     REDIS_URL: SecretStr
     REDIS_TIMEOUT_SECONDS: PositiveInt = 2
 
@@ -75,8 +79,10 @@ class Settings(BaseSettings):
         if not self.SMTP_STARTTLS and self.SMTP_HOST not in local_hosts:
             raise ValueError("Remote SMTP requires STARTTLS")
         if (
-            url.username or url.password
-            or url.query is not None or url.fragment is not None
+            url.username
+            or url.password
+            or url.query is not None
+            or url.fragment is not None
         ):
             raise ValueError("APP_URL must not contain credentials, query or fragment")
         if url.scheme != "https" and url.host not in local_hosts:
