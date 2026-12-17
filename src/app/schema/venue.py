@@ -3,6 +3,7 @@ from typing import Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from .common import Id, Input, Name, Output
 
@@ -23,11 +24,11 @@ class VenueRequest(Input):
         if value in {"localtime", "posixrules", "Factory"} or value.startswith(
             ("right/", "posix/")
         ):
-            raise ValueError("Use a portable IANA time zone")
+            raise PydanticCustomError("venue_timezone", "Use a portable IANA time zone")
         try:
             ZoneInfo(value)
         except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
-            raise ValueError("Unknown time zone") from exc
+            raise PydanticCustomError("venue_timezone", "Unknown time zone") from exc
         return value
 
 
@@ -42,21 +43,25 @@ class CourtRequest(Input):
     @classmethod
     def local_clock(cls, value):
         if not isinstance(value, str) or ":" not in value:
-            raise ValueError("Supply a local time")
+            raise PydanticCustomError("court_local_time", "Supply a local time")
         return value
 
     @model_validator(mode="after")
     def check_hours(self) -> Self:
         for value in (self.opens_at, self.closes_at):
             if value.tzinfo or value.second or value.microsecond:
-                raise ValueError("Use local times in whole minutes")
+                raise PydanticCustomError(
+                    "court_local_time", "Use local times in whole minutes"
+                )
         minutes = (
             (self.closes_at.hour - self.opens_at.hour) * 60
             + self.closes_at.minute
             - self.opens_at.minute
         )
         if minutes < self.slot_minutes:
-            raise ValueError("Opening hours must fit at least one slot")
+            raise PydanticCustomError(
+                "court_hours", "Opening hours must fit at least one slot"
+            )
         return self
 
 

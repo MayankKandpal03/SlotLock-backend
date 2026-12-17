@@ -28,7 +28,9 @@ from .venue import court_and_venue, require_management
 async def create_hold(
     db: AsyncSession, redis: Redis, user: User, data: HoldRequest
 ) -> HoldResponse:
-    await cache.spend_token(redis, user.id)
+    # Finish the identity read before waiting on Redis. The session keeps loaded attributes.
+    await db.commit()
+    redis_available = await cache.spend_token(redis, user.id)
     court, venue = await court_and_venue(db, data.court_id)
     if user.role != UserRole.USER:
         await require_management(db, venue, user)
@@ -54,6 +56,7 @@ async def create_hold(
     during = Range(data.start, data.end)
     hold = HoldReceipt(
         id=uuid4(),
+        is_personal=user.role == UserRole.USER,
         user_id=user.id,
         court_id=court.id,
         venue_id=venue.id,
@@ -64,27 +67,34 @@ async def create_hold(
             data.start, datetime.now(UTC) + timedelta(seconds=cache.TTL_SECONDS)
         ),
     )
-    await cache.acquire(redis, hold)
+    # Release the read connection. Only the final check and receipt write share a transaction.
+    await db.commit()
+    acquired = redis_available and await cache.acquire(redis, hold)
     saved = False
     try:
-        # Read after acquisition so a previous holder cannot commit and release between steps.
-        booked = await db.scalar(
-            select(Booking.id)
-            .where(
-                Booking.court_id == court.id,
-                Booking.status == "CONFIRMED",
-                Booking.during.overlaps(during),
+        async with db.begin():
+            # Read after acquisition so a previous holder cannot commit and release between steps.
+            booked = await db.scalar(
+                select(Booking.id)
+                .where(
+                    Booking.court_id == court.id,
+                    Booking.status == "CONFIRMED",
+                    Booking.during.overlaps(during),
+                )
+                .limit(1)
             )
-            .limit(1)
-        )
-        if booked is not None:
-            raise ConflictError("Slot is booked")
+            if booked is not None:
+                raise ConflictError("Slot is booked")
 
-        db.add(hold)
-        await db.commit()
+            if hold.expires_at <= datetime.now(UTC):
+                raise HoldExpiredError()
+            db.add(hold)
+            await db.flush()
+            if hold.expires_at <= datetime.now(UTC):
+                raise HoldExpiredError()
         saved = True
     finally:
-        if not saved:
+        if acquired and not saved:
             await cache.release(redis, data.court_id, data.start, hold.id)
     holds.inc()
     return HoldResponse(

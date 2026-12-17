@@ -40,7 +40,9 @@ async def list_bookings(
 async def get_booking(
     db: DBSession, user: CurrentUser, booking_id: Id
 ) -> BookingResponse:
-    return BookingResponse.from_booking(await booking.get_booking(db, user, booking_id))
+    return BookingResponse.model_validate(
+        await booking.get_booking(db, user, booking_id)
+    )
 
 
 @router.post("/bookings/{booking_id}/cancel")

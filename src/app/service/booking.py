@@ -56,7 +56,7 @@ async def list_bookings(
         query = query.where(cast(local_start, Date) == filters.date)
     rows, cursor = await paginate(db, query, Booking, filters)
     return BookingPage(
-        items=[BookingResponse.from_booking(row) for row in rows], next_cursor=cursor
+        items=[BookingResponse.model_validate(row) for row in rows], next_cursor=cursor
     )
 
 
@@ -85,23 +85,19 @@ async def _replay(
 async def _authorize_confirm(
     db: AsyncSession, user: User, hold: HoldReceipt, data: ConfirmRequest
 ) -> None:
-    if user.role == UserRole.USER:
-        if hold.user_id != user.id or data.channel != "app":
+    if hold.is_personal and hold.user_id == user.id:
+        if data.channel != "app":
             raise ForbiddenError()
         return
 
     venue = await get_venue(db, hold.venue_id)
     await require_management(db, venue, user)
-    if hold.user_id != user.id:
-        # A manager may complete a customer's hold only for the actual holder.
+    if hold.is_personal:
         holder = await db.get(User, hold.user_id)
-        if (
-            not holder
-            or not holder.is_active
-            or holder.role != UserRole.USER
-            or data.channel != "app"
-        ):
+        if not holder or not holder.is_active or data.channel != "app":
             raise ForbiddenError()
+    elif hold.user_id != user.id:
+        raise ForbiddenError()
     elif data.channel == "app":
         raise InvalidInputError(
             "Choose call, whatsapp or walkin and supply the customer's name and phone"
@@ -169,7 +165,7 @@ async def confirm(
         await release(redis, hold.court_id, start, hold.id)
         raise ConflictError(detail) from exc
 
-    response = BookingResponse.from_booking(booking)
+    response = BookingResponse.model_validate(booking)
     await save_result(
         db, user.id, key, request_hash, 201, response.model_dump(mode="json")
     )
@@ -192,19 +188,18 @@ async def cancel(
         raise ConflictError("Booking is already cancelled")
     rules = await load_rules(db, booking.venue_id, booking.rule_version)
     now = datetime.now(UTC)
-    start, _ = slot_bounds(booking.during)
-    if start <= now:
+    if booking.start <= now:
         raise ConflictError("Booking has already started")
 
     decision = decide(
-        Facts(start, now, booking.price_paise),
+        Facts(booking.start, now, booking.price_paise),
         Policy.model_validate(rules.body),
         booking.rule_version,
     )
     booking.status = "CANCELLED"
     booking.cancelled_at = now
     booking.refund_paise = decision.outcome
-    response = BookingResponse.from_booking(booking)
+    response = BookingResponse.model_validate(booking)
     await save_result(
         db, user.id, key, request_hash, 200, response.model_dump(mode="json")
     )

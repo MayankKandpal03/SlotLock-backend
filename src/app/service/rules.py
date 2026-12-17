@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 import yaml
 from pydantic import ValidationError
@@ -29,6 +30,12 @@ class PolicyLoader(yaml.SafeLoader):
         self.depth += 1
         try:
             node = super().compose_node(parent, index)
+            # PyYAML otherwise converts padded integers as octal and times as base 60.
+            if node.tag in {"tag:yaml.org,2002:int", "tag:yaml.org,2002:float"}:
+                if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:[.][0-9]+)?", node.value):
+                    raise InvalidInputError(
+                        "Use plain decimal numbers without leading zeros"
+                    )
             if node.tag not in {
                 "tag:yaml.org,2002:map",
                 "tag:yaml.org,2002:seq",

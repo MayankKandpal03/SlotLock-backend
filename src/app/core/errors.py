@@ -89,6 +89,13 @@ ERRORS = {
 }
 
 SAFE_VALIDATION_MESSAGES = {
+    "booking_app_contact",
+    "booking_contact_required",
+    "court_local_time",
+    "court_hours",
+    "venue_timezone",
+    "hold_timestamp",
+    "hold_interval",
     "missing",
     "extra_forbidden",
     "int_type",
@@ -113,6 +120,8 @@ def _validation_errors(exc: RequestValidationError) -> list[dict[str, str]]:
             message = error["msg"]
         elif field == "email":
             message = "Enter a valid email address"
+        elif field == "customer_phone":
+            message = "Enter 10 to 15 digits with an optional leading +"
         elif field == "contact":
             message = "Enter 10 to 15 digits, with at most 15 characters including +"
         else:

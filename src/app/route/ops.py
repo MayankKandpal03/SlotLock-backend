@@ -24,6 +24,7 @@ async def health() -> dict[str, str]:
 @router.get("/readyz")
 async def readiness(db: DBSession, request: Request) -> dict[str, str]:
     await db.execute(text("SELECT 1"))
+    await db.commit()
     try:
         await request.app.state.redis.ping()
     except (RedisError, OSError) as exc:

@@ -28,6 +28,8 @@ async def availability(
     zone = ZoneInfo(venue.timezone)
     grid = day_slots(day, zone, court.opens_at, court.closes_at, court.slot_minutes)
     starts = [start for start, _ in grid]
+    # Return the read connection before waiting on Redis.
+    await db.commit()
     held = await held_starts(redis, court_id, starts)
     booked = []
     if grid:

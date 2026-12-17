@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Self
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
-from ..model.booking import Booking, BookingStatus, Channel, slot_bounds
+from ..model.booking import BookingStatus, Channel
 from .common import Id, Input, LocalDate, Name, Output, PageRequest
 
 
@@ -20,9 +21,14 @@ class ConfirmRequest(Input):
     def check_customer(self) -> Self:
         if self.channel == "app":
             if self.customer_name is not None or self.customer_phone is not None:
-                raise ValueError("App bookings use the holder's account")
+                raise PydanticCustomError(
+                    "booking_app_contact", "App bookings use the holder's account"
+                )
         elif not self.customer_name or not self.customer_phone:
-            raise ValueError("A customer name and phone are required for this channel")
+            raise PydanticCustomError(
+                "booking_contact_required",
+                "A customer name and phone are required for this channel",
+            )
         return self
 
 
@@ -51,27 +57,11 @@ class BookingResponse(Output):
     created_at: datetime
     cancelled_at: datetime | None
 
+    @field_validator("created_at", "cancelled_at", mode="before")
     @classmethod
-    def from_booking(cls, row: Booking) -> Self:
-        start, end = slot_bounds(row.during)
-        return cls(
-            id=row.id,
-            venue_id=row.venue_id,
-            court_id=row.court_id,
-            user_id=row.user_id,
-            customer_name=row.customer_name,
-            customer_phone=row.customer_phone,
-            start=start,
-            end=end,
-            status=row.status,
-            channel=row.channel,
-            price_paise=row.price_paise,
-            refund_paise=row.refund_paise,
-            rule_version=row.rule_version,
-            created_by=row.created_by,
-            created_at=row.created_at,
-            cancelled_at=row.cancelled_at,
-        )
+    def utc_timestamp(cls, value):
+        # Preserve the offset in previously saved idempotency responses.
+        return value.astimezone(UTC) if isinstance(value, datetime) else value
 
 
 class BookingPage(Output):

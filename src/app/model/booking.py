@@ -49,6 +49,7 @@ class HoldReceipt(Base):
     __table_args__ = _slot_constraints()
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
+    is_personal: Mapped[bool]
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     venue_id: Mapped[int]
     court_id: Mapped[int]
@@ -102,6 +103,14 @@ class Booking(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def start(self) -> datetime:
+        return slot_bounds(self.during)[0]
+
+    @property
+    def end(self) -> datetime:
+        return slot_bounds(self.during)[1]
 
 
 class IdempotencyKey(Base):

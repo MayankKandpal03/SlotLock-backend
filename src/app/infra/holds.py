@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -6,7 +5,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from ..core import settings
-from ..core.errors import ConflictError, RateLimitError
+from ..core.errors import ConflictError, HoldExpiredError, RateLimitError
 from ..core.observability import redis_degraded
 from ..model import HoldReceipt
 from ..model.booking import slot_bounds
@@ -32,14 +31,7 @@ redis.call('EXPIRE', KEYS[1], cap * interval)
 return wait
 """
 
-ACQUIRE = """
-if not redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then return 0 end
-redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[2])
-return 1
-"""
-
 RELEASE = """
-redis.call('DEL', KEYS[2])
 if redis.call('GET', KEYS[1]) == ARGV[1] then
     return redis.call('DEL', KEYS[1])
 end
@@ -51,11 +43,8 @@ def slot_key(court_id: int, start: datetime) -> str:
     return f"slotlock:hold:{court_id}:{int(start.timestamp())}"
 
 
-def lookup_key(hold_id: UUID) -> str:
-    return f"slotlock:hold:id:{hold_id}"
-
-
-async def spend_token(redis: Redis, user_id: int) -> None:
+async def spend_token(redis: Redis, user_id: int) -> bool:
+    """Return False when this request must proceed without Redis."""
     try:
         wait = await redis.eval(
             BUCKET,
@@ -66,48 +55,32 @@ async def spend_token(redis: Redis, user_id: int) -> None:
         )
     except (RedisError, OSError) as exc:
         redis_degraded("bucket", exc)
-        return
+        return False
     if wait:
         raise RateLimitError(int(wait))
+    return True
 
 
-async def acquire(redis: Redis, hold: HoldReceipt) -> None:
-    start, end = slot_bounds(hold.during)
-    body = json.dumps(
-        {
-            "court_id": hold.court_id,
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "user_id": hold.user_id,
-            "rule_version": hold.rule_version,
-            "price_paise": hold.price_paise,
-        }
-    )
+async def acquire(redis: Redis, hold: HoldReceipt) -> bool:
+    start, _ = slot_bounds(hold.during)
     ttl_ms = int((hold.expires_at - datetime.now(UTC)).total_seconds() * 1000)
     if ttl_ms <= 0:
-        raise ConflictError("Slot has already started")
+        raise HoldExpiredError()
     try:
-        acquired = await redis.eval(
-            ACQUIRE,
-            2,
-            slot_key(hold.court_id, start),
-            lookup_key(hold.id),
-            str(hold.id),
-            ttl_ms,
-            body,
+        acquired = await redis.set(
+            slot_key(hold.court_id, start), str(hold.id), nx=True, px=ttl_ms
         )
     except (RedisError, OSError) as exc:
         redis_degraded("acquire", exc)
-        return
+        return False
     if not acquired:
         raise ConflictError("Slot is held")
+    return True
 
 
 async def release(redis: Redis, court_id: int, start: datetime, hold_id: UUID) -> None:
     try:
-        await redis.eval(
-            RELEASE, 2, slot_key(court_id, start), lookup_key(hold_id), str(hold_id)
-        )
+        await redis.eval(RELEASE, 1, slot_key(court_id, start), str(hold_id))
     except (RedisError, OSError) as exc:
         redis_degraded("release", exc)
 
