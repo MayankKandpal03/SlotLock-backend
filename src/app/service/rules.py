@@ -17,8 +17,15 @@ class PolicyLoader(yaml.SafeLoader):
     depth = 0
 
     def compose_node(self, parent, index):
-        if self.depth >= 10 or self.check_event(yaml.AliasEvent):
-            raise yaml.YAMLError("Aliases and deep nesting are not allowed")
+        event = self.peek_event()
+        if (
+            self.depth >= 10
+            or getattr(event, "anchor", None)
+            or getattr(event, "tag", None)
+        ):
+            raise yaml.YAMLError(
+                "Anchors, aliases, explicit tags and deep nesting are not allowed"
+            )
         self.depth += 1
         try:
             node = super().compose_node(parent, index)

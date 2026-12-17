@@ -49,7 +49,10 @@ remain stable. The cleanup worker only deletes expired hold receipts.
   Normalized inputs include the operation and target. Success and exclusion
   conflicts commit a receipt outcome with the mutation. Validation, authorization,
   transient errors and requests rejected before mutation do not reserve a key.
-- Confirmation locks and consumes the hold. An exclusion conflict rolls back
+- Confirmation locks and consumes the hold. A second, two-integer
+  transaction lock orders inserts for the same court and start across
+  different outage receipts. This avoids an exclusion-index deadlock
+  without relying on a lock to enforce integrity. An exclusion conflict rolls back
   only the insert savepoint. The outer transaction commits the consumed receipt
   and conflict result. Redis cleanup follows commit. Other database failures
   roll back and leave the receipt usable until expiry.

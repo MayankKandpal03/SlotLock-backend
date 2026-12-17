@@ -121,12 +121,22 @@ async def confirm(
         hold = await lock_hold(db, data.hold_id)
     except HoldExpiredError as exc:
         used = await db.scalar(
-            select(Booking.id).where(Booking.hold_id == data.hold_id)
+            _visible_bookings(user).where(Booking.hold_id == data.hold_id)
         )
         if used is not None:
             raise ConflictError("Hold already confirmed") from exc
         raise
     await _authorize_confirm(db, user, hold, data)
+    start, _ = slot_bounds(hold.during)
+    # Different outage receipts can target one slot. Order their inserts before
+    # GiST checks. Two-int advisory locks are separate from bigint retry locks.
+    await db.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                hold.court_id, func.hashtext(str(int(start.timestamp())))
+            )
+        )
+    )
     if hold.expires_at <= datetime.now(UTC):
         raise HoldExpiredError()
 
@@ -156,7 +166,7 @@ async def confirm(
             raise
         detail = "Slot is already booked"
         await save_result(db, user.id, key, request_hash, 409, {"detail": detail})
-        await release(redis, hold.court_id, slot_bounds(hold.during)[0], hold.id)
+        await release(redis, hold.court_id, start, hold.id)
         raise ConflictError(detail) from exc
 
     response = BookingResponse.from_booking(booking)
@@ -164,7 +174,7 @@ async def confirm(
         db, user.id, key, request_hash, 201, response.model_dump(mode="json")
     )
     confirms.inc()
-    await release(redis, hold.court_id, slot_bounds(hold.during)[0], hold.id)
+    await release(redis, hold.court_id, start, hold.id)
     return response
 
 
