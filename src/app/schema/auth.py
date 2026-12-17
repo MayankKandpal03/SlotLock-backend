@@ -91,7 +91,7 @@ class RefreshSessionResponse(BaseModel):
     current: bool = False
 
 
-class TokenResponse(BaseModel):
+class AccessTokenResponse(BaseModel):
     access_token: str = Field(min_length=1, repr=False)
     token_type: Literal["bearer"] = "bearer"
     user: UserResponse

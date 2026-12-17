@@ -21,6 +21,7 @@ from ..dependencies.auth import (
 from ..dependencies.db import DBSession
 from ..model import UserRole
 from ..schema import (
+    AccessTokenResponse,
     ChangePasswordRequest,
     ErrorResponse,
     ForgotPasswordRequest,
@@ -29,7 +30,6 @@ from ..schema import (
     RefreshSessionResponse,
     RegisterRequest,
     ResetPasswordRequest,
-    TokenResponse,
 )
 from ..service import auth, password
 
@@ -72,7 +72,9 @@ def _request_meta(request: Request) -> tuple[str | None, str | None]:
     return ip, user_agent
 
 
-def _token_response(response: Response, tokens: auth.LoginTokens) -> TokenResponse:
+def _token_response(
+    response: Response, tokens: auth.LoginTokens
+) -> AccessTokenResponse:
     response.set_cookie(
         value=tokens.refresh_token,
         expires=tokens.refresh_expires_at,
@@ -87,7 +89,7 @@ async def login(
     data: LoginRequest,
     request: Request,
     response: Response,
-) -> TokenResponse:
+) -> AccessTokenResponse:
     user = await auth.authenticate_user(db, data.email, data.password)
     tokens = await auth.create_login_token(db, user, *_request_meta(request))
     return _token_response(response, tokens)
@@ -99,7 +101,7 @@ async def refresh(
     request: Request,
     response: Response,
     refresh_token: RefreshCookie = None,
-) -> TokenResponse:
+) -> AccessTokenResponse:
     if not refresh_token:
         raise InvalidSessionError()
     tokens = await auth.rotate_access_token(db, refresh_token, *_request_meta(request))

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import (
@@ -16,6 +16,7 @@ from ..core import (
     verify_password,
 )
 from ..core.errors import (
+    DuplicateUserError,
     InvalidCredentialsError,
     InvalidRoleError,
     InvalidSessionError,
@@ -24,10 +25,10 @@ from ..core.errors import (
 from ..model import RefreshSession, User, UserRole
 from ..schema import (
     AccessTokenPayload,
+    AccessTokenResponse,
     RefreshSessionResponse,
     RefreshTokenPayload,
     RegisterRequest,
-    TokenResponse,
     UserResponse,
 )
 
@@ -39,10 +40,9 @@ async def register_service(
         raise InvalidRoleError()
 
     password_hash = await hash_password(data.password)
-    # A duplicate signup must leave the existing account untouched.
-    await db.execute(
-        insert(User)
-        .values(
+
+    try:
+        user = User(
             email=data.email,
             username=data.username,
             contact=data.contact,
@@ -50,9 +50,16 @@ async def register_service(
             hashed_password=password_hash,
             role=role,
         )
-        .on_conflict_do_nothing()
-    )
-    await db.commit()
+
+        db.add(user)
+        await db.commit()
+
+    except IntegrityError as exc:
+        await db.rollback()
+
+        if getattr(exc.orig, "sqlstate", None) == "23505":
+            raise DuplicateUserError() from exc
+        raise
 
 
 async def authenticate_user(db: AsyncSession, email: str, password: str) -> User:
@@ -70,14 +77,14 @@ def _idle_expiry(now: datetime, expires_at: datetime) -> datetime:
 
 @dataclass(frozen=True, repr=False)
 class LoginTokens:
-    response: TokenResponse
+    response: AccessTokenResponse
     refresh_token: str
     refresh_expires_at: datetime
 
 
 def _tokens(session: RefreshSession, user: User) -> LoginTokens:
     return LoginTokens(
-        response=TokenResponse(
+        response=AccessTokenResponse(
             user=UserResponse.model_validate(user),
             access_token=create_access_token(session.user_id, session.id),
         ),
@@ -89,7 +96,7 @@ def _tokens(session: RefreshSession, user: User) -> LoginTokens:
 
 
 async def lock_verified_user(db: AsyncSession, user: User) -> User:
-    # A password reset may have committed while Argon2 ran outside the lock.
+    """Reject a password reset that raced with password verification."""
     verified_hash = user.hashed_password
     locked = await db.scalar(
         select(User)
@@ -103,6 +110,7 @@ async def lock_verified_user(db: AsyncSession, user: User) -> User:
 
 
 def _active_sessions(user_id: int):
+    """Order live sessions by recent use, breaking ties by session ID."""
     now = datetime.now(UTC)
     return (
         select(RefreshSession)
@@ -124,6 +132,7 @@ async def create_login_token(
     user = await lock_verified_user(db, user)
     now = datetime.now(UTC)
     limit = 1 if settings.SINGLE_DEVICE_LOGIN else settings.MAX_SESSIONS
+    # Reserve one slot for this login.
     keep = (
         _active_sessions(user.id).with_only_columns(RefreshSession.id).limit(limit - 1)
     )
@@ -204,7 +213,9 @@ async def rotate_access_token(
     payload = _refresh_payload(token)
 
     # Lock through commit so concurrent refreshes cannot both use one version.
-    session, user = await get_active_session(db, payload.jti, payload.user_id, lock=True)
+    session, user = await get_active_session(
+        db, payload.jti, payload.user_id, lock=True
+    )
     if payload.ver != session.version:
         if payload.ver < session.version:
             await db.delete(session)

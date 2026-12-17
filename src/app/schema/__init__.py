@@ -1,5 +1,6 @@
 from .auth import (
     AccessTokenPayload,
+    AccessTokenResponse,
     ChangePasswordRequest,
     ErrorResponse,
     ForgotPasswordRequest,
@@ -9,12 +10,12 @@ from .auth import (
     RefreshTokenPayload,
     RegisterRequest,
     ResetPasswordRequest,
-    TokenResponse,
     UserResponse,
 )
 
 __all__ = [
     "AccessTokenPayload",
+    "AccessTokenResponse",
     "ChangePasswordRequest",
     "ErrorResponse",
     "ForgotPasswordRequest",
@@ -24,6 +25,5 @@ __all__ = [
     "RefreshTokenPayload",
     "RegisterRequest",
     "ResetPasswordRequest",
-    "TokenResponse",
     "UserResponse",
 ]

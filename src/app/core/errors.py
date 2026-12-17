@@ -13,6 +13,10 @@ class DomainError(Exception):
     pass
 
 
+class DuplicateUserError(DomainError):
+    pass
+
+
 class InvalidSessionError(DomainError):
     pass
 
@@ -48,6 +52,7 @@ class RateLimitError(DomainError):
 
 
 ERRORS = {
+    DuplicateUserError: (409, "User already exists"),
     InvalidSessionError: (401, "Invalid or expired session"),
     InvalidCredentialsError: (401, "Invalid email or password"),
     InvalidRoleError: (422, "Invalid signup role"),

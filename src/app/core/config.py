@@ -88,4 +88,4 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
 
-settings = Settings()
+settings = Settings()  # type: ignore
