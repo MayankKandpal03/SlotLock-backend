@@ -40,7 +40,7 @@
 
 ### Task 4: Availability and holds
 
-- [ ] Add domain/slots.py, schema/hold.py, service/{hold,availability}.py, infra/holds.py and route/hold.py. Share grid construction and pricing. Check PostgreSQL for bookings, use Redis Lua for the shared bucket, atomic acquisition and conditional release. Handle unavailable Redis and stale releases. Wire to main.py.
+- [x] Add domain/slots.py, schema/hold.py, service/{hold,availability}.py, infra/holds.py and route/hold.py. Share grid construction and pricing. Check PostgreSQL for bookings, use Redis Lua for the shared bucket, atomic acquisition and conditional release. Handle unavailable Redis and stale releases. Wire to main.py.
 
 ### Task 5: Bookings
 
