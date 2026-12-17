@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     String,
+    UniqueConstraint,
     func,
     text,
 )
@@ -51,6 +52,7 @@ class Booking(Base):
     __tablename__ = "bookings"
     __table_args__ = (
         *_slot_constraints(),
+        UniqueConstraint("hold_id", name="uq_booking_hold"),
         ExcludeConstraint(
             ("court_id", "="),
             ("during", "&&"),
@@ -73,6 +75,7 @@ class Booking(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    hold_id: Mapped[UUID]
     venue_id: Mapped[int]
     court_id: Mapped[int]
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

@@ -44,7 +44,7 @@
 
 ### Task 5: Bookings
 
-- [ ] Add schema/booking.py, service/{booking,idempotency}.py and route/booking.py. Implement key locks, replay, ownership checks, scoped reads, filtered pagination, hold consumption, exclusion conflict handling and locked cancellation using the original policy. Register routes and document request headers.
+- [x] Add schema/booking.py, service/{booking,idempotency}.py and route/booking.py. Implement key locks, replay, ownership checks, scoped reads, filtered pagination, hold consumption, exclusion conflict handling and locked cancellation using the original policy. Preserve confirmed hold IDs using alembic/versions/81b5742f73c6_booking_hold.py to distinguish repeat confirmation from expiry. Register routes and document request headers.
 
 ### Task 6: Operations and handoff
 
