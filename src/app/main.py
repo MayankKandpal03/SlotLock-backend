@@ -9,7 +9,7 @@ from redis.backoff import NoBackoff
 from .core import engine, settings
 from .core.errors import register_error_handlers
 from .core.observability import register_observability
-from .route import auth, ops
+from .route import auth, ops, venue
 from .schema import ErrorResponse
 
 
@@ -55,3 +55,4 @@ register_observability(app)
 app.include_router(auth.router)
 app.include_router(auth.profile_router)
 app.include_router(ops.router)
+app.include_router(venue.router)

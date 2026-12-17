@@ -1,0 +1,104 @@
+import asyncio
+
+import yaml
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..core.errors import ConflictError, InvalidInputError, NotFoundError
+from ..model import Ruleset, User, Venue
+from ..schema.rules import Publication
+from .venue import get_venue, require_management
+
+
+class PolicyLoader(yaml.SafeLoader):
+    """Only allow small trees of plain YAML values, with unique string keys."""
+
+    depth = 0
+
+    def compose_node(self, parent, index):
+        if self.depth >= 10 or self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("Aliases and deep nesting are not allowed")
+        self.depth += 1
+        try:
+            node = super().compose_node(parent, index)
+            if node.tag not in {
+                "tag:yaml.org,2002:map",
+                "tag:yaml.org,2002:seq",
+                "tag:yaml.org,2002:str",
+                "tag:yaml.org,2002:int",
+                "tag:yaml.org,2002:float",
+                "tag:yaml.org,2002:null",
+            }:
+                raise yaml.YAMLError("Unsupported YAML type")
+            return node
+        finally:
+            self.depth -= 1
+
+    def construct_mapping(self, node, deep=False):
+        result = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in result:
+                raise yaml.YAMLError("Invalid or duplicate key")
+            result[key] = self.construct_object(value_node, deep=deep)
+        return result
+
+
+def parse_rules(source: str) -> Publication:
+    try:
+        return Publication.model_validate(yaml.load(source, Loader=PolicyLoader))
+    except (yaml.YAMLError, ValidationError, ValueError, OverflowError) as exc:
+        raise InvalidInputError(
+            "Invalid pricing or refund policy. Check the YAML schema and tier order."
+        ) from exc
+
+
+async def load_rules(
+    db: AsyncSession, venue_id: int, version: int | None = None
+) -> Ruleset:
+    query = select(Ruleset).where(Ruleset.venue_id == venue_id)
+    if version is not None:
+        query = query.where(Ruleset.version == version)
+    rules = await db.scalar(query.order_by(Ruleset.version.desc()).limit(1))
+    if rules is None:
+        if version is None:
+            raise ConflictError("Venue has no published pricing rules")
+        raise NotFoundError()
+    return rules
+
+
+async def read_rules(
+    db: AsyncSession, user: User, venue_id: int, version: int | None
+) -> Ruleset:
+    venue = await get_venue(db, venue_id)
+    await require_management(db, venue, user)
+    return await load_rules(db, venue_id, version)
+
+
+async def publish_rules(
+    db: AsyncSession, user: User, venue_id: int, source: str
+) -> Ruleset:
+    venue = await get_venue(db, venue_id)
+    await require_management(db, venue, user, owner_only=True)
+    policy = await asyncio.to_thread(parse_rules, source)
+    # Acquire before reading the latest version, so the next statement sees the prior commit.
+    await db.execute(select(Venue.id).where(Venue.id == venue_id).with_for_update())
+    current = await db.scalar(
+        select(Ruleset.version)
+        .where(Ruleset.venue_id == venue_id)
+        .order_by(Ruleset.version.desc())
+        .limit(1)
+    )
+    version = (current or 0) + 1
+    if policy.version is not None and policy.version != version:
+        raise ConflictError("Expected the next rule version")
+    rules = Ruleset(
+        venue_id=venue.id,
+        version=version,
+        published_by=user.id,
+        body=policy.model_dump(mode="json", by_alias=True, exclude={"version"}),
+    )
+    db.add(rules)
+    await db.commit()
+    return rules
