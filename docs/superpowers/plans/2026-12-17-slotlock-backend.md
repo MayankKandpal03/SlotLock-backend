@@ -30,8 +30,8 @@
 
 ### Task 2: Platform and storage
 
-- [ ] Declare direct YAML and observability dependencies in pyproject.toml and uv.lock. Extend src/app/core/{errors,config}.py, schema/auth.py and main.py. Add core/observability.py and route/ops.py for sanitized JSON, request IDs, problem documents, probes and internal metrics.
-- [ ] Add model/{venue,booking}.py, export metadata, align alembic/env.py with the configured engine and add alembic/versions/7ac11e5b934a_booking.py after 0020de942548. Include foreign keys, scoped uniqueness, time checks, keyset indexes and the partial GiST constraint.
+- [x] Declare direct YAML and observability dependencies in pyproject.toml and uv.lock. Extend src/app/core/{errors,config}.py, schema/auth.py and main.py. Add core/observability.py and route/ops.py for sanitized JSON, request IDs, problem documents, probes and internal metrics.
+- [x] Add model/{venue,booking}.py, export metadata, align alembic/env.py with the configured engine and add alembic/versions/7ac11e5b934a_booking.py after 0020de942548. Include foreign keys, scoped uniqueness, time checks, keyset indexes and the partial GiST constraint.
 
 ### Task 3: Venues and policies
 
