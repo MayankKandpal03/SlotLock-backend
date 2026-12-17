@@ -9,7 +9,7 @@ The FastAPI app uses Python 3.13+, uv, PostgreSQL and Redis. Run commands from
    Point `DATABASE_URI` and `REDIS_URL` to your own services. Percent-encode
    special characters in URL credentials. Keep credentials out of Git.
 2. Run `uv run --locked python -c 'import secrets; print(secrets.token_urlsafe(48))'`
-   twice. Set a different generated value for each JWT secret.
+   twice. HS256 requires two distinct secrets with at least 32 characters each.
 3. Set `CORS_ORIGINS` to the comma-separated list of allowed frontend origins.
    For local HTTP development only, set `COOKIE_SECURE=false`.
 4. Check the target database before applying migrations. Start the server.
@@ -65,6 +65,10 @@ The revision chain in **this checkout** is:
 | `0020de942548` | Existing users and refresh sessions |
 | `7ac11e5b934a` | Venues, courts, venue staff, versioned policies, hold receipts, bookings and idempotency keys. Adds the partial GiST exclusion constraint and pagination indexes. |
 | `81b5742f73c6` | Unique originating hold UUID on bookings, including cancelled bookings. Assigns synthetic IDs to any rows predating this column. |
+| `3e60c2bbcf81` | Records whether the hold was created as a customer. Existing receipts use the holder’s current role. |
+
+Drain writes and let holds expire for five minutes before upgrading if roles
+have changed. The earlier schema kept no role history for active receipts.
 
 If a previous database reports a different initial revision (older notes mention
 `dda8ac389478`), reconcile its migration history and schema before upgrading.
@@ -104,7 +108,8 @@ comes from `GET /me`. Supply the access token in **Authorize → HTTPBearer**.
    closing times are local to the same day. Only complete slots are offered.
 3. Publish the following example as **raw YAML** with
    `POST /venues/{venue_id}/rules`. A venue without a policy returns 409 on
-   availability and holds. The example is never silently assigned.
+   availability and holds. The example is never silently assigned. Use plain
+   decimal integers without leading zeros for prices, hours and percentages.
 
 ```yaml
 pricing:
@@ -170,11 +175,24 @@ and `slotlock_redis_failures_total`. Scrape one process per instance.
 Load [ops/alerts.yml](ops/alerts.yml) into Prometheus and tune the example
 thresholds against traffic.
 
-## Delivery status
+## Automated verification
 
-The static workflow targets Ruff and mypy. No automated tests, load runs,
-Docker or frontend changes are included in this delivery. Apply migrations
-to the intended database and manually verify through Swagger, including
-concurrent confirms and Redis degradation, before relying on the API.
-Container publishing, VPS deployment and measured performance results
-remain pending. Recurrence and UPI advances are stretch features.
+Run as a regular user on Linux with a PostgreSQL server installation, including
+`pg_config`, `psql` and `btree_gist`, plus `redis-server` and `redis-cli` on PATH.
+
+```sh
+uv run --locked bash tests/run.sh
+```
+
+The runner creates temporary PostgreSQL and Redis instances on private Unix
+sockets. It starts the app with fresh credentials outside the checkout. Email
+is captured on loopback. No developer database, Redis keys or SMTP credentials
+are needed. It upgrades from scratch, checks ORM metadata, runs the API and
+transaction tests and invokes the worker. It verifies the receipt backfill on
+existing rows, then downgrades to base and rebuilds the schema. CI runs the suite,
+Ruff and mypy. See the [test map](docs/backend.md#verification) and
+[transaction and concurrency results](RESULTS.md).
+
+Use the Swagger walkthrough to check your deployed origins, cookies and service
+configuration. Load measurements, container publishing and VPS deployment
+remain separate. Recurrence and UPI advances are stretch features.

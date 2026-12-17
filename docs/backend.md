@@ -9,10 +9,11 @@ Paths in this table are relative to `src/app/`.
 | `__init__.py` | Development entry point. Disables raw access logging. |
 | `main.py` | FastAPI, Redis lifespan, database cleanup, CORS, shared error schemas, request instrumentation and all six routers. |
 | `core/config.py` | Validated settings, including metrics access and bucket capacity and refill. |
+| `core/security.py` | JWT helpers and bounded password hashing and verification in worker threads. |
 | `core/db.py` | Async engine, session factory and rollback on request exit. |
 | `core/errors.py` | Typed service exceptions, safe validation errors, problem documents and retry headers. |
 | `core/observability.py` | JSON context, correlation IDs, counters and latency histogram. |
-| `dependencies/auth.py` | Cached request identity, CurrentSession, CurrentUser, role factory, auth rate and origin checks. |
+| `dependencies/auth.py` | Shared bearer identity, `CurrentSession`, `CurrentUser`, `require_roles(*allowed_roles)`, auth rate and origin checks. |
 | `service/auth.py` | Current session and account lookup, registration conflicts, issuance, rotation and revocation. |
 | `service/password.py` | Existing reset and password behavior, now using safe structured error logging. |
 | `schema/auth.py`, `schema/__init__.py` | AccessTokenResponse export, account and error payloads. |
@@ -37,7 +38,52 @@ Paths in this table are relative to `src/app/`.
 | `worker.py` | Periodic one-shot cleanup of expired receipts using small skip-locked batches. |
 
 Outside the package, `alembic/env.py` uses registered metadata and the shared
-engine, avoiding URL interpolation. The [README](../README.md) lists both new
+engine, avoiding URL interpolation. The [README](../README.md) lists all
 revisions. `pyproject.toml` and `uv.lock` declare and pin runtime and development
-dependencies. `.github/workflows/backend.yml` defines static analysis.
+dependencies. `.github/workflows/backend.yml` runs static analysis and integration tests.
 `ops/alerts.yml` contains Prometheus error and conflict alerts.
+
+## Protected routes
+
+`GET /me` takes `CurrentUser`. Session-management endpoints take `CurrentSession`.
+Both depend on the same bearer check and live account and session lookup.
+Missing or invalid access credentials return 401 with a Bearer challenge.
+Swagger uses HTTPBearer because `POST /auth/login` accepts JSON.
+
+In `route/venue.py`, `Depends(require_roles(UserRole.OWNER, UserRole.STAFF))`
+returns the authenticated user for a permitted role. Other roles receive 403.
+The service checks ownership or accepted membership for the requested venue.
+
+## Review notes
+
+- Authentication normalizes cookie deadlines, checks the cookie owner on
+  revocation and reset, and uses the shared no-store middleware. Configuration
+  and password limits are described in [security](../SECURITY.md#review-safeguards).
+- Validation rejects implicit nondecimal YAML numbers before constructing a
+  policy. The central handler exposes fixed messages for court hours, hold
+  intervals and channel contacts without returning submitted values.
+- PostgreSQL stores the quote and its original purpose. Migration
+  `3e60c2bbcf81_personal_holds.py` adds the required `is_personal` flag.
+  Staff promotion preserves outstanding personal holds. Assisted requests
+  require current access. `Booking.start` and `Booking.end` expose the range for
+  attribute-based response validation. Booking audit timestamps use UTC for
+  new writes and reads. Older idempotency records retain their saved offsets.
+- Redis only needs one slot key. No backend code looked up a hold by the
+  old reverse JSON key. External integrations must use API receipts.
+  Compare-and-delete protects a successor when cleanup is delayed. Holds,
+  availability and readiness return database connections before Redis waits.
+- The downgrade in `0020de942548_initial_migration.py` removes the PostgreSQL
+  role type after dropping users. A clean rebuild can recreate it.
+
+## Verification
+
+| File | Checks |
+| --- | --- |
+| `tests/__init__.py` | Refuse to load tests against unisolated database and Redis URLs |
+| `tests/run.sh` | Private services, worker process, migration backfill against existing rows, rebuild and teardown |
+| `tests/support.py` | Per-test application lifespan, HTTP clients and independent accounts and venues |
+| `tests/test_auth.py` | Registration, token rotation, session revocation, reset mail, credential checks and hashing bounds |
+| `tests/test_venue.py` | Access, staff races, pricing history, local time boundaries, validation, OpenAPI and operations |
+| `tests/test_booking.py` | App and assisted bookings, rollback, retries, exclusion, Redis outage, expiry and worker locking |
+
+See [local verification results](../RESULTS.md) for the observed database outcomes.

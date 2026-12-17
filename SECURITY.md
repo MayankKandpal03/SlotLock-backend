@@ -28,7 +28,7 @@ choosing a deployment policy.
 | Withdraw an invitation or remove staff | Only the venue owner. Pending invitations at other venues grant no rights. Removing accepted staff restores the customer role. |
 | Read policies | Venue owner or accepted staff |
 | Customer confirmation | Own receipt and app channel only |
-| Assisted confirmation | Venue owner or accepted staff. A personal offline hold requires a named customer. A customer hold remains tied to its customer. |
+| Assisted confirmation | Venue owner or accepted staff. Only the original manager with live permission may use an assisted hold. A personal hold remains tied to its customer on the app channel. |
 | Booking list, detail, cancellation and replay | Personal booking or management rights at that venue. An offline phone number never establishes account ownership. |
 
 Customer phone numbers and cached responses are private data. Restrict
@@ -38,8 +38,8 @@ remain stable. The cleanup worker only deletes expired hold receipts.
 
 ## Failure model
 
-- Redis uses bounded calls and no automatic write retries. Acquisition sets
-  both TTL keys in Lua. Release compares the UUID before removing the slot.
+- Redis uses bounded calls and no automatic write retries. Acquisition uses
+  a single expiring SET NX on court and start. Release compares the UUID before removing the slot.
   The bucket uses Redis time across replicas. Failure logs and increments a
   counter. Already authenticated bookings can continue without Redis. The
   existing authentication limiter fails closed when Redis is unavailable.
@@ -65,3 +65,23 @@ remain stable. The cleanup worker only deletes expired hold receipts.
   X-Request-ID values without personal information. Error messages omit
   exception text and raw field inputs. Clients should read problem status,
   detail and request_id. Validation failures can include safe field errors.
+
+## Review safeguards
+
+- Startup rejects algorithms other than HS256, identical signing keys and
+  keys shorter than 32 characters after trimming. Generate each independently.
+- Limit active Argon2 calls to two per server process. Waiting longer than ten
+  seconds yields 503. The worker thread owns the permit until hashing returns,
+  even if the caller disconnects. Budget memory across all server processes.
+- Refresh cookie deadlines are converted to UTC, including when the absolute
+  session deadline wins. Account resets and bearer revocations clear only
+  matching signed cookies. A single-session deletion also matches the session ID.
+- Reject ambiguous YAML numbers before loading, including octal-looking prices.
+  Only known validation messages are exposed for model-level input errors.
+- Holds, availability and readiness return read connections before Redis waits.
+  A bucket outage skips acquisition. The database rechecks confirmed ranges, and the
+  service checks expiry before and after the receipt insert. On rollback
+  compare and remove the acquired key. No reverse Redis lookup is required.
+- A customer who becomes staff can finish their original app hold. Existing
+  receipts are backfilled using current roles. Drain holds before migration if
+  precise historical ownership is needed.
