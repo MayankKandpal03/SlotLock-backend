@@ -37,7 +37,7 @@ class CourtRequest(Input):
     @field_validator("opens_at", "closes_at", mode="before")
     @classmethod
     def local_clock(cls, value):
-        if not isinstance(value, str):
+        if not isinstance(value, str) or ":" not in value:
             raise ValueError("Supply a local time")
         return value
 

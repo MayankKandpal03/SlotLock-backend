@@ -1,14 +1,11 @@
 from datetime import datetime
-from typing import Literal, Self
+from typing import Self
 from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from ..model import Booking
+from ..model.booking import Booking, BookingStatus, Channel, slot_bounds
 from .common import Id, Input, LocalDate, Name, Output, PageRequest
-
-Channel = Literal["app", "call", "whatsapp", "walkin"]
-BookingStatus = Literal["CONFIRMED", "CANCELLED"]
 
 
 class ConfirmRequest(Input):
@@ -56,6 +53,7 @@ class BookingResponse(Output):
 
     @classmethod
     def from_booking(cls, row: Booking) -> Self:
+        start, end = slot_bounds(row.during)
         return cls(
             id=row.id,
             venue_id=row.venue_id,
@@ -63,8 +61,8 @@ class BookingResponse(Output):
             user_id=row.user_id,
             customer_name=row.customer_name,
             customer_phone=row.customer_phone,
-            start=row.during.lower,
-            end=row.during.upper,
+            start=start,
+            end=end,
             status=row.status,
             channel=row.channel,
             price_paise=row.price_paise,

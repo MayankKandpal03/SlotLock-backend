@@ -42,10 +42,13 @@ class HoldResponse(Output):
     quote: Quote
 
 
+SlotStatus = Literal["FREE", "HELD", "BOOKED"]
+
+
 class SlotResponse(Output):
     start: datetime
     end: datetime
-    status: Literal["FREE", "HELD", "BOOKED"]
+    status: SlotStatus
     price_paise: int
 
 

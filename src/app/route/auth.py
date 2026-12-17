@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal, TypedDict
 
 from fastapi import (
     APIRouter,
@@ -46,7 +46,17 @@ router = APIRouter(
     dependencies=[Depends(rate_limit_auth), Depends(_no_store)],
 )
 RefreshCookie = Annotated[str | None, Cookie(alias="refresh_token")]
-COOKIE_OPTIONS = {
+
+
+class CookieOptions(TypedDict):
+    key: str
+    path: str
+    httponly: bool
+    secure: bool
+    samesite: Literal["strict"]
+
+
+COOKIE_OPTIONS: CookieOptions = {
     "key": "refresh_token",
     "path": router.prefix,
     "httponly": True,

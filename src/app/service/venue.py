@@ -59,9 +59,12 @@ async def require_management(
 ) -> None:
     if user.role == UserRole.OWNER and venue.owner_id == user.id:
         return
-    if not owner_only and user.role == UserRole.STAFF:
-        if await db.scalar(staff_venues(user.id)) == venue.id:
-            return
+    if (
+        not owner_only
+        and user.role == UserRole.STAFF
+        and await db.scalar(staff_venues(user.id)) == venue.id
+    ):
+        return
     raise ForbiddenError()
 
 

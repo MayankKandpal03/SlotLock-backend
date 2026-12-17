@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import (
@@ -16,6 +17,15 @@ from sqlalchemy.dialects.postgresql import JSONB, TSTZRANGE, ExcludeConstraint, 
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..core.db import Base
+
+Channel = Literal["app", "call", "whatsapp", "walkin"]
+BookingStatus = Literal["CONFIRMED", "CANCELLED"]
+
+
+def slot_bounds(during: Range[datetime]) -> tuple[datetime, datetime]:
+    if during.lower is None or during.upper is None:
+        raise ValueError("Unbounded court interval")
+    return during.lower, during.upper
 
 
 def _slot_constraints():
@@ -82,8 +92,8 @@ class Booking(Base):
     customer_name: Mapped[str | None] = mapped_column(String(100))
     customer_phone: Mapped[str | None] = mapped_column(String(16))
     during: Mapped[Range[datetime]] = mapped_column(TSTZRANGE)
-    status: Mapped[str] = mapped_column(String(10))
-    channel: Mapped[str] = mapped_column(String(10))
+    status: Mapped[BookingStatus] = mapped_column(String(10))
+    channel: Mapped[Channel] = mapped_column(String(10))
     price_paise: Mapped[int]
     refund_paise: Mapped[int | None]
     rule_version: Mapped[int]

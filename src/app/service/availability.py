@@ -12,7 +12,8 @@ from ..domain.rules import Facts, decide
 from ..domain.slots import day_slots
 from ..infra.holds import held_starts
 from ..model import Booking
-from ..schema.hold import Availability, SlotResponse
+from ..model.booking import slot_bounds
+from ..schema.hold import Availability, SlotResponse, SlotStatus
 from ..schema.rules import Policy
 from .rules import load_rules
 from .venue import court_and_venue
@@ -30,8 +31,9 @@ async def availability(
     held = await held_starts(redis, court_id, starts)
     booked = []
     if grid:
-        booked = list(
-            await db.scalars(
+        booked = [
+            slot_bounds(span)
+            for span in await db.scalars(
                 select(Booking.during)
                 .where(
                     Booking.court_id == court.id,
@@ -40,16 +42,16 @@ async def availability(
                 )
                 .order_by(Booking.during)
             )
-        )
+        ]
 
     index = 0
     slots = []
-    reasons = Counter()
+    reasons: Counter[str] = Counter()
     for start, end in grid:
-        while index < len(booked) and booked[index].upper <= start:
+        while index < len(booked) and booked[index][1] <= start:
             index += 1
-        status = "HELD" if start in held else "FREE"
-        if index < len(booked) and booked[index].lower < end:
+        status: SlotStatus = "HELD" if start in held else "FREE"
+        if index < len(booked) and booked[index][0] < end:
             status = "BOOKED"
         local_start = start.astimezone(zone)
         decision = decide(Facts(local_start), policy, rules.version)

@@ -16,6 +16,7 @@ from ..core.observability import confirms, logger
 from ..domain.rules import Facts, decide
 from ..infra.holds import release
 from ..model import Booking, HoldReceipt, IdempotencyKey, User, UserRole, Venue
+from ..model.booking import slot_bounds
 from ..schema.booking import (
     BookingFilters,
     BookingPage,
@@ -155,7 +156,7 @@ async def confirm(
             raise
         detail = "Slot is already booked"
         await save_result(db, user.id, key, request_hash, 409, {"detail": detail})
-        await release(redis, hold.court_id, hold.during.lower, hold.id)
+        await release(redis, hold.court_id, slot_bounds(hold.during)[0], hold.id)
         raise ConflictError(detail) from exc
 
     response = BookingResponse.from_booking(booking)
@@ -163,7 +164,7 @@ async def confirm(
         db, user.id, key, request_hash, 201, response.model_dump(mode="json")
     )
     confirms.inc()
-    await release(redis, hold.court_id, hold.during.lower, hold.id)
+    await release(redis, hold.court_id, slot_bounds(hold.during)[0], hold.id)
     return response
 
 
@@ -181,11 +182,12 @@ async def cancel(
         raise ConflictError("Booking is already cancelled")
     rules = await load_rules(db, booking.venue_id, booking.rule_version)
     now = datetime.now(UTC)
-    if booking.during.lower <= now:
+    start, _ = slot_bounds(booking.during)
+    if start <= now:
         raise ConflictError("Booking has already started")
 
     decision = decide(
-        Facts(booking.during.lower, now, booking.price_paise),
+        Facts(start, now, booking.price_paise),
         Policy.model_validate(rules.body),
         booking.rule_version,
     )

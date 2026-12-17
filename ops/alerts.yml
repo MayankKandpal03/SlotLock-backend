@@ -1,0 +1,17 @@
+groups:
+  - name: slotlock
+    rules:
+      - alert: SlotLockServerErrors
+        expr: sum(rate(slotlock_requests_total{status=~"5.."}[5m])) / sum(rate(slotlock_requests_total[5m])) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: More than 2% of requests returned a server error
+      - alert: SlotLockConflicts
+        expr: sum(rate(slotlock_requests_total{status="409",route=~"/holds|/confirm"}[5m])) / sum(rate(slotlock_requests_total{route=~"/holds|/confirm"}[5m])) > 0.25
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than a quarter of hold and confirm requests conflict

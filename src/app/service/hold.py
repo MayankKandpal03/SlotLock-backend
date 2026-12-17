@@ -18,6 +18,7 @@ from ..domain.rules import Facts, decide
 from ..domain.slots import day_slots
 from ..infra import holds as cache
 from ..model import Booking, HoldReceipt, User, UserRole
+from ..model.booking import slot_bounds
 from ..schema.hold import HoldRequest, HoldResponse, Quote
 from ..schema.rules import Policy
 from .rules import load_rules
@@ -112,4 +113,4 @@ async def release_hold(
         raise ForbiddenError()
     await db.delete(hold)
     await db.commit()
-    await cache.release(redis, hold.court_id, hold.during.lower, hold_id)
+    await cache.release(redis, hold.court_id, slot_bounds(hold.during)[0], hold_id)

@@ -9,6 +9,7 @@ from ..core import settings
 from ..core.errors import ConflictError, RateLimitError
 from ..core.observability import redis_degraded
 from ..model import HoldReceipt
+from ..model.booking import slot_bounds
 
 TTL_SECONDS = 300
 
@@ -71,7 +72,7 @@ async def spend_token(redis: Redis, user_id: int) -> None:
 
 
 async def acquire(redis: Redis, hold: HoldReceipt) -> None:
-    start, end = hold.during.lower, hold.during.upper
+    start, end = slot_bounds(hold.during)
     body = json.dumps(
         {
             "court_id": hold.court_id,
