@@ -37,6 +37,7 @@ async def change_password(
     user = await db.get(User, user_id)
     if user is None or not user.is_active:
         raise InvalidSessionError()
+    await db.commit()
     if not await verify_password(current_password, user.hashed_password):
         raise InvalidCredentialsError()
 
@@ -82,7 +83,8 @@ async def reset_password(db: AsyncSession, token: str, new_password: str) -> int
     if expires_at is None or expires_at <= datetime.now(UTC):
         raise InvalidResetError()
 
-    # Hash outside the lock, then recheck single use and expiry under the lock.
+    # Release the read connection, then recheck single use and expiry under the lock.
+    await db.commit()
     password_hash = await hash_password(new_password)
     user = await db.scalar(
         match.with_for_update().execution_options(populate_existing=True)

@@ -65,6 +65,8 @@ async def register_service(
 async def authenticate_user(db: AsyncSession, email: str, password: str) -> User:
     user = await db.scalar(select(User).where(User.email == email))
     password_hash = user.hashed_password if user else dummy_password
+    # Return the read connection before waiting for Argon2. Login rechecks under lock.
+    await db.commit()
     password_ok = await verify_password(password, password_hash)
     if user is None or not user.is_active or not password_ok:
         raise InvalidCredentialsError()
@@ -96,12 +98,12 @@ def _tokens(session: RefreshSession, user: User) -> LoginTokens:
 
 
 async def lock_verified_user(db: AsyncSession, user: User) -> User:
-    """Reject a password reset that raced with password verification."""
+    """Prevents a login or other operation from succeeding if the password changes during authentication."""
     verified_hash = user.hashed_password
     locked = await db.scalar(
         select(User)
         .where(User.id == user.id, User.is_active.is_(True))
-        .with_for_update()
+        .with_for_update() # locks the user's database row until the transaction ends.
         .execution_options(populate_existing=True)
     )
     if locked is None or locked.hashed_password != verified_hash:

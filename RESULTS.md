@@ -1,4 +1,21 @@
-# SlotLock verification · 2026-12-17
+# SlotLock verification
+
+## 2026-12-18 audit fixes
+
+All 41 tests passed in 41.538 seconds on temporary PostgreSQL and Redis.
+The API returned at least one successful response for each of the 33 OpenAPI
+operations. The frontend snapshot matched the server schema. The new test
+recorded zero checked-out connections during login verification, change
+verification, replacement hashing and reset hashing. Ruff, mypy and the
+one-shot cleanup worker passed. This run used only `alembic upgrade head`.
+
+The sibling frontend verified a delayed hold across court changes, personal
+confirmation after staff promotion, competing policy edits, and two independent
+customers racing for a slot. With Redis running and again with it stopped,
+exactly one confirmation succeeded. A local SMTP capture also verified real
+password recovery in Chromium, including link reuse and old-password rejection.
+
+## 2026-12-17 baseline
 
 Local Linux run with Python 3.13.18, PostgreSQL 18.7, Redis 8.0.5 and a
 loopback SMTP receiver. The test database used Asia/Kolkata to exercise

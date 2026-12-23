@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 from sqlalchemy import update
 
-from app.core import AsyncSessionLocal, security, settings
+from app.core import AsyncSessionLocal, engine, security, settings
 from app.core.errors import UnavailableError
 from app.model import RefreshSession, User
 
@@ -18,6 +18,37 @@ from .support import ApiCase, auth, signup
 
 
 class Authentication(ApiCase):
+    async def test_password_work_returns_the_read_connection(self):
+        account = await self.register()
+        checked_out = []
+        call = security._call_hasher
+
+        def observe(*args):
+            checked_out.append(engine.pool.checkedout())
+            return call(*args)
+
+        with patch.object(security, "_call_hasher", observe):
+            token, _ = await self.login(account)
+            changed = await self.client.post(
+                "/auth/change_password",
+                headers=auth(token),
+                json={
+                    "current_password": account["password"],
+                    "new_password": uuid4().hex,
+                },
+            )
+            self.assertEqual(changed.status_code, 204)
+            with patch("app.service.password.send_reset_email") as mail:
+                await self.client.post(
+                    "/auth/forgot_password", json={"email": account["email"]}
+                )
+            reset = await self.client.post(
+                "/auth/reset_password",
+                json={"token": mail.await_args.args[1], "new_password": uuid4().hex},
+            )
+            self.assertEqual(reset.status_code, 204)
+        self.assertEqual(checked_out, [0, 0, 0, 0])
+
     async def test_duplicate_signup_single_device_and_origins(self):
         data = signup()
         attempts = await asyncio.gather(

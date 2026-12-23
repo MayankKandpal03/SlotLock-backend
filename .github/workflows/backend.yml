@@ -3,7 +3,7 @@ name: Backend checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, slotlock-backend]
 
 permissions:
   contents: read

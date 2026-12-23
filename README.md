@@ -22,10 +22,16 @@ uv run --locked dev
 [Interactive API docs](http://127.0.0.1:8000/docs) include the account and authentication routes.
 Include the Swagger origin (e.g. http://127.0.0.1:8000) in CORS_ORIGINS for login, refresh and logout. Redis is required for the per-IP request limit on every auth endpoint.
 
-If registration returns 503, check Redis connectivity and run
-`uv run --locked alembic current` against the API's database. An empty revision
-means no migration has been applied. The initial migration `0020de942548`
-creates `users` and `refresh_sessions`. Apply it using the upgrade command above.
+Check `curl -fsS --max-time 10 http://localhost:8000/readyz` before signing in.
+Both `postgres` and `redis` should be `ok`. Redis outages return HTTP 200 with
+`redis: degraded` so authenticated bookings can still reach PostgreSQL.
+Authentication endpoints return 503 in that state. If you already have the
+local Docker container named `slotlock-redis`, start it with
+`docker start slotlock-redis` and confirm `docker exec slotlock-redis redis-cli ping`
+returns `PONG`. Check the configured Redis URL and repeat the readiness check.
+For an existing local development container, `docker update --restart unless-stopped slotlock-redis`
+keeps it running across Docker restarts while respecting manual stops.
+Restore the previous default with `docker update --restart no slotlock-redis`.
 
 ## Session behavior
 
@@ -173,7 +179,8 @@ HTTP responses carry X-Request-ID. The Prometheus series include
 `slotlock_request_seconds`, `slotlock_holds_total`, `slotlock_confirms_total`
 and `slotlock_redis_failures_total`. Scrape one process per instance.
 Load [ops/alerts.yml](ops/alerts.yml) into Prometheus and tune the example
-thresholds against traffic.
+thresholds against traffic. The Redis alert uses failures recorded by
+regular `GET /readyz` probes. Monitor the response body as part of the probe.
 
 ## Automated verification
 
@@ -190,7 +197,8 @@ is captured on loopback. No developer database, Redis keys or SMTP credentials
 are needed. It upgrades from scratch, checks ORM metadata, runs the API and
 transaction tests and invokes the worker. It verifies the receipt backfill on
 existing rows, then downgrades to base and rebuilds the schema. CI runs the suite,
-Ruff and mypy. See the [test map](docs/backend.md#verification) and
+Ruff and mypy on pull requests and pushes to `slotlock-backend` and `main`.
+See the [test map](docs/backend.md#verification) and
 [transaction and concurrency results](RESULTS.md).
 
 Use the Swagger walkthrough to check your deployed origins, cookies and service

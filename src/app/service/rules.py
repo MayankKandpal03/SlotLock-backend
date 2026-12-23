@@ -30,6 +30,8 @@ class PolicyLoader(yaml.SafeLoader):
         self.depth += 1
         try:
             node = super().compose_node(parent, index)
+            if node is None:
+                raise yaml.YAMLError("Invalid YAML node")
             # PyYAML otherwise converts padded integers as octal and times as base 60.
             if node.tag in {"tag:yaml.org,2002:int", "tag:yaml.org,2002:float"}:
                 if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:[.][0-9]+)?", node.value):

@@ -41,7 +41,7 @@ Outside the package, `alembic/env.py` uses registered metadata and the shared
 engine, avoiding URL interpolation. The [README](../README.md) lists all
 revisions. `pyproject.toml` and `uv.lock` declare and pin runtime and development
 dependencies. `.github/workflows/backend.yml` runs static analysis and integration tests.
-`ops/alerts.yml` contains Prometheus error and conflict alerts.
+`ops/alerts.yml` contains Prometheus alerts for Redis readiness failures, server errors and booking conflicts.
 
 ## Protected routes
 
@@ -59,6 +59,10 @@ The service checks ownership or accepted membership for the requested venue.
 - Authentication normalizes cookie deadlines, checks the cookie owner on
   revocation and reset, and uses the shared no-store middleware. Configuration
   and password limits are described in [security](../SECURITY.md#review-safeguards).
+- Login, password change and reset end their read transactions before waiting
+  for password operations. The session preserves loaded values on commit.
+  Before writing, the service locks the account and checks the original hash
+  or reset digest again. Password changes also recheck the live session.
 - Validation rejects implicit nondecimal YAML numbers before constructing a
   policy. The central handler exposes fixed messages for court hours, hold
   intervals and channel contacts without returning submitted values.

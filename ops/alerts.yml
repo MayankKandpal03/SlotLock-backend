@@ -1,6 +1,12 @@
 groups:
   - name: slotlock
     rules:
+      - alert: SlotLockRedisDegraded
+        expr: sum(increase(slotlock_redis_failures_total{operation="readiness"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Redis readiness failed. Authentication requires Redis even when readiness returns 200.
       - alert: SlotLockServerErrors
         expr: sum(rate(slotlock_requests_total{status=~"5.."}[5m])) / sum(rate(slotlock_requests_total[5m])) > 0.02
         for: 5m

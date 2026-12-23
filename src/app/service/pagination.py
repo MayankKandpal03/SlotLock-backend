@@ -25,7 +25,7 @@ async def paginate(
     rows = list(
         await db.scalars(
             query.order_by(model.created_at.desc(), model.id.desc()).limit(
-                page.limit + 1
+                page.limit + 1 # limit + 1 because the extra record avoids having to execute a separate query to check whether more records exist.
             )
         )
     )
