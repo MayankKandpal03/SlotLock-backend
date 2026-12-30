@@ -2,49 +2,55 @@ from collections import Counter
 from datetime import date
 from zoneinfo import ZoneInfo
 
-from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import CompoundSelect, func, null, select, union_all
 from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.observability import logger
 from ..domain.rules import Facts, decide
 from ..domain.slots import day_slots
-from ..infra.holds import held_starts
-from ..model import Booking
+from ..model import Booking, HoldReceipt
 from ..model.booking import slot_bounds
 from ..schema.hold import Availability, SlotResponse, SlotStatus
 from ..schema.rules import Policy
 from .rules import load_rules
-from .venue import court_and_venue
+from .venue import court_and_venue, matching_closures
 
 
-async def availability(
-    db: AsyncSession, redis: Redis, court_id: int, day: date
-) -> Availability:
+async def availability(db: AsyncSession, court_id: int, day: date) -> Availability:
     court, venue = await court_and_venue(db, court_id)
     rules = await load_rules(db, venue.id)
     policy = Policy.model_validate(rules.body)
     zone = ZoneInfo(venue.timezone)
     grid = day_slots(day, zone, court.opens_at, court.closes_at, court.slot_minutes)
-    starts = [start for start, _ in grid]
-    # Return the read connection before waiting on Redis.
-    await db.commit()
-    held = await held_starts(redis, court_id, starts)
+    held = {}
     booked = []
+    closed = []
     if grid:
-        booked = [
-            slot_bounds(span)
-            for span in await db.scalars(
-                select(Booking.during)
-                .where(
-                    Booking.court_id == court.id,
-                    Booking.status == "CONFIRMED",
-                    Booking.during.overlaps(Range(grid[0][0], grid[-1][1])),
-                )
-                .order_by(Booking.during)
-            )
-        ]
+        span = Range(grid[0][0], grid[-1][1])
+        closed = list(
+            await db.execute(matching_closures(court, grid[0][0], grid[-1][1]))
+        )
+        # One statement snapshot prevents a disappearing hold during confirmation.
+        query: CompoundSelect = union_all(
+            select(Booking.during, null()).where(
+                Booking.court_id == court_id,
+                Booking.status == "CONFIRMED",
+                Booking.during.overlaps(span),
+            ),
+            select(HoldReceipt.during, HoldReceipt.expires_at).where(
+                HoldReceipt.court_id == court_id,
+                HoldReceipt.expires_at > func.statement_timestamp(),
+                HoldReceipt.during.overlaps(span),
+            ),
+        )
+        for interval, deadline in await db.execute(query):
+            bounds = slot_bounds(interval)
+            if deadline is None:
+                booked.append(bounds)
+            else:
+                held[bounds[0]] = deadline
+        booked.sort()
 
     index = 0
     slots = []
@@ -53,16 +59,19 @@ async def availability(
         while index < len(booked) and booked[index][1] <= start:
             index += 1
         status: SlotStatus = "HELD" if start in held else "FREE"
+        if status == "FREE" and any(a < end and b > start for a, b in closed):
+            status = "CLOSED"
         if index < len(booked) and booked[index][0] < end:
             status = "BOOKED"
         local_start = start.astimezone(zone)
-        decision = decide(Facts(local_start), policy, rules.version)
+        decision = decide(Facts(local_start, court_id=court.id), policy, rules.version)
         reasons.update(decision.reasons)
         slots.append(
             SlotResponse(
                 start=local_start,
                 end=end.astimezone(zone),
                 status=status,
+                held_until=held.get(start) if status == "HELD" else None,
                 price_paise=decision.outcome,
             )
         )

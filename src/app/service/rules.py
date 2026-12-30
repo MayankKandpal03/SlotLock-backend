@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.errors import ConflictError, InvalidInputError, NotFoundError
-from ..model import Ruleset, User, Venue
+from ..infra.realtime import notify
+from ..model import Court, Ruleset, User
 from ..schema.rules import Publication
 from .venue import get_venue, require_management
 
@@ -99,7 +100,20 @@ async def publish_rules(
     await require_management(db, venue, user, owner_only=True)
     policy = await asyncio.to_thread(parse_rules, source)
     # Acquire before reading the latest version, so the next statement sees the prior commit.
-    await db.execute(select(Venue.id).where(Venue.id == venue_id).with_for_update())
+    await get_venue(db, venue_id, lock=True)
+    ids = {c.court_id for c in policy.pricing.courts}
+    if ids:
+        active = set(
+            await db.scalars(
+                select(Court.id).where(
+                    Court.venue_id == venue_id,
+                    Court.archived_at.is_(None),
+                    Court.id.in_(ids),
+                )
+            )
+        )
+        if ids != active:
+            raise InvalidInputError("Choose active courts from this venue for pricing")
     current = await db.scalar(
         select(Ruleset.version)
         .where(Ruleset.venue_id == venue_id)
@@ -115,6 +129,7 @@ async def publish_rules(
         published_by=user.id,
         body=policy.model_dump(mode="json", by_alias=True, exclude={"version"}),
     )
+    await notify(db, venue_id)
     db.add(rules)
     await db.commit()
     return rules

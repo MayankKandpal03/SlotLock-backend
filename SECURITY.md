@@ -38,25 +38,20 @@ remain stable. The cleanup worker only deletes expired hold receipts.
 
 ## Failure model
 
-- Redis uses bounded calls and no automatic write retries. Acquisition uses
-  a single expiring SET NX on court and start. Release compares the UUID before removing the slot.
-  The bucket uses Redis time across replicas. Failure logs and increments a
-  counter. Already authenticated bookings can continue without Redis. The
-  existing authentication limiter fails closed when Redis is unavailable.
-- A receipt is a single-use quote. Redis failure may leave several valid quotes
-  for a slot. A stale cache entry can temporarily hide a free slot until TTL.
-  The grid is advisory. A confirmed range in PostgreSQL always takes precedence.
+- Redis limits hold requests with a token bucket and backs the authentication
+  limiter. An outage blocks authentication. Existing sessions can reserve
+  courts while PostgreSQL is available.
+- PostgreSQL serializes hold creation by court and user. Availability reads
+  unexpired receipts and confirmed ranges together. The SSE stream carries
+  only invalidation hints. Every refreshed read uses the caller's permissions.
 - Transaction advisory locks serialize a user's retry key across operations.
   Normalized inputs include the operation and target. Success and exclusion
   conflicts commit a receipt outcome with the mutation. Validation, authorization,
   transient errors and requests rejected before mutation do not reserve a key.
-- Confirmation locks and consumes the hold. A second, two-integer
-  transaction lock orders inserts for the same court and start across
-  different outage receipts. This avoids an exclusion-index deadlock
-  without relying on a lock to enforce integrity. An exclusion conflict rolls back
-  only the insert savepoint. The outer transaction commits the consumed receipt
-  and conflict result. Redis cleanup follows commit. Other database failures
-  roll back and leave the receipt usable until expiry.
+- Confirmation locks the parent venue, court and receipt, checks access
+  and expiry and consumes the receipt. An exclusion conflict rolls back the
+  insert savepoint. The outer transaction commits the consumed receipt
+  and conflict result. Other database failures roll back the transaction.
 - The GiST exclusion constraint covers confirmed, half-open ranges for the
   same court. Cancellation rechecks scope and status under a row lock. It
   applies the saved version, records one refund and releases the range in
@@ -78,10 +73,9 @@ remain stable. The cleanup worker only deletes expired hold receipts.
   matching signed cookies. A single-session deletion also matches the session ID.
 - Reject ambiguous YAML numbers before loading, including octal-looking prices.
   Only known validation messages are exposed for model-level input errors.
-- Holds, availability and readiness return read connections before Redis waits.
-  A bucket outage skips acquisition. The database rechecks confirmed ranges, and the
-  service checks expiry before and after the receipt insert. On rollback
-  compare and remove the acquired key. No reverse Redis lookup is required.
+- Holds and readiness release read connections before Redis waits. Archival
+  and closures lock the venue exclusively. They serialize with new holds and
+  confirmations, which take shared locks on the same row.
 - A customer who becomes staff can finish their original app hold. Existing
   receipts are backfilled using current roles. Drain holds before migration if
   precise historical ownership is needed.

@@ -72,7 +72,6 @@ class VenueCase(ApiCase):
         self.customer, self.user_id = await self.account()
         self.venue_data = {
             "name": uuid4().hex,
-            "timezone": "Asia/Kolkata",
             "address": "Delhi",
         }
         self.venue_id = await self.create_venue(self.owner)

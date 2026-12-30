@@ -1,6 +1,7 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Header, Query
+from fastapi.responses import JSONResponse
 
 from ..dependencies.auth import CurrentUser
 from ..dependencies.db import DBSession
@@ -20,19 +21,19 @@ Key = Annotated[
 ]
 
 
-@router.post("/confirm", status_code=201)
+@router.post("/confirm", status_code=201, response_model=BookingResponse)
 async def confirm(
-    db: DBSession, user: CurrentUser, request: Request, key: Key, data: ConfirmRequest
-) -> BookingResponse:
+    db: DBSession, user: CurrentUser, key: Key, data: ConfirmRequest
+) -> JSONResponse:
     """Customers use app. Managers use call, whatsapp or walkin with a name and phone."""
-    return await booking.confirm(db, request.app.state.redis, user, key, data)
+    return JSONResponse(await booking.confirm(db, user, key, data), status_code=201)
 
 
 @router.get("/bookings")
 async def list_bookings(
     db: DBSession, user: CurrentUser, filters: Annotated[BookingFilters, Query()]
 ) -> BookingPage:
-    """Use the venue's local date. Reuse the same filters with next_cursor."""
+    """Use mine for personal bookings. Upcoming includes ongoing bookings, earliest start first. Use IST dates and reuse filters with next_cursor."""
     return await booking.list_bookings(db, user, filters)
 
 
@@ -45,9 +46,9 @@ async def get_booking(
     )
 
 
-@router.post("/bookings/{booking_id}/cancel")
+@router.post("/bookings/{booking_id}/cancel", response_model=BookingResponse)
 async def cancel(
     db: DBSession, user: CurrentUser, booking_id: Id, key: Key
-) -> BookingResponse:
+) -> JSONResponse:
     """Calculate the refund using the original version. No funds are transferred."""
-    return await booking.cancel(db, user, key, booking_id)
+    return JSONResponse(await booking.cancel(db, user, key, booking_id))

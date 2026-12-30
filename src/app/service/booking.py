@@ -1,6 +1,3 @@
-from datetime import UTC, datetime
-
-from redis.asyncio import Redis
 from sqlalchemy import Date, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,9 +11,8 @@ from ..core.errors import (
 )
 from ..core.observability import confirms, logger
 from ..domain.rules import Facts, decide
-from ..infra.holds import release
+from ..infra.realtime import notify
 from ..model import Booking, HoldReceipt, IdempotencyKey, User, UserRole, Venue
-from ..model.booking import slot_bounds
 from ..schema.booking import (
     BookingFilters,
     BookingPage,
@@ -28,7 +24,7 @@ from .hold import lock_hold
 from .idempotency import lock_key, save_result
 from .pagination import paginate
 from .rules import load_rules
-from .venue import get_venue, require_management, staff_venues
+from .venue import get_venue, lock_court, require_management, staff_venues
 
 
 def _visible_bookings(user: User):
@@ -45,6 +41,8 @@ async def list_bookings(
     db: AsyncSession, user: User, filters: BookingFilters
 ) -> BookingPage:
     query = _visible_bookings(user)
+    if filters.mine:
+        query = query.where(Booking.user_id == user.id)
     if filters.venue_id is not None:
         query = query.where(Booking.venue_id == filters.venue_id)
     if filters.court_id is not None:
@@ -54,7 +52,13 @@ async def list_bookings(
     if filters.date is not None:
         local_start = func.timezone(Venue.timezone, func.lower(Booking.during))
         query = query.where(cast(local_start, Date) == filters.date)
-    rows, cursor = await paginate(db, query, Booking, filters)
+    if filters.period:
+        end = func.upper(Booking.during)
+        now = func.statement_timestamp()
+        query = query.where(end > now if filters.period == "upcoming" else end <= now)
+    rows, cursor = await paginate(
+        db, query, Booking, filters, by_start=filters.period == "upcoming"
+    )
     return BookingPage(
         items=[BookingResponse.model_validate(row) for row in rows], next_cursor=cursor
     )
@@ -72,14 +76,12 @@ async def get_booking(
     return booking
 
 
-async def _replay(
-    db: AsyncSession, user: User, saved: IdempotencyKey
-) -> BookingResponse:
+async def _replay(db: AsyncSession, user: User, saved: IdempotencyKey) -> dict:
     if saved.response_code == 409:
         raise ConflictError(saved.response_body["detail"])
-    response = BookingResponse.model_validate(saved.response_body)
-    await get_booking(db, user, response.id)
-    return response
+    # Check current access, but don't reformat timestamps from older responses.
+    await get_booking(db, user, saved.response_body["id"])
+    return saved.response_body
 
 
 async def _authorize_confirm(
@@ -104,9 +106,7 @@ async def _authorize_confirm(
         )
 
 
-async def confirm(
-    db: AsyncSession, redis: Redis, user: User, key: str, data: ConfirmRequest
-) -> BookingResponse:
+async def confirm(db: AsyncSession, user: User, key: str, data: ConfirmRequest) -> dict:
     request_hash, previous = await lock_key(
         db, user.id, key, "confirm", data.model_dump(mode="json")
     )
@@ -114,6 +114,12 @@ async def confirm(
         return await _replay(db, user, previous)
 
     try:
+        court_id = await db.scalar(
+            select(HoldReceipt.court_id).where(HoldReceipt.id == data.hold_id)
+        )
+        if court_id is None:
+            raise HoldExpiredError()
+        await lock_court(db, court_id)
         hold = await lock_hold(db, data.hold_id)
     except HoldExpiredError as exc:
         used = await db.scalar(
@@ -123,17 +129,7 @@ async def confirm(
             raise ConflictError("Hold already confirmed") from exc
         raise
     await _authorize_confirm(db, user, hold, data)
-    start, _ = slot_bounds(hold.during)
-    # Different outage receipts can target one slot. Order their inserts before
-    # GiST checks. Two-int advisory locks are separate from bigint retry locks.
-    await db.execute(
-        select(
-            func.pg_advisory_xact_lock(
-                hold.court_id, func.hashtext(str(int(start.timestamp())))
-            )
-        )
-    )
-    if hold.expires_at <= datetime.now(UTC):
+    if hold.expires_at <= await db.scalar(select(func.clock_timestamp())):
         raise HoldExpiredError()
 
     booking = Booking(
@@ -151,6 +147,7 @@ async def confirm(
         created_by=user.id,
     )
     await db.delete(hold)
+    await notify(db, hold.venue_id, hold.court_id, "booking", hold.user_id)
     try:
         # A failed insert rolls back to the savepoint. Keep the receipt deletion
         # and the caller's key lock for a deterministic conflict on retry.
@@ -162,21 +159,15 @@ async def confirm(
             raise
         detail = "Slot is already booked"
         await save_result(db, user.id, key, request_hash, 409, {"detail": detail})
-        await release(redis, hold.court_id, start, hold.id)
         raise ConflictError(detail) from exc
 
-    response = BookingResponse.model_validate(booking)
-    await save_result(
-        db, user.id, key, request_hash, 201, response.model_dump(mode="json")
-    )
+    response = BookingResponse.model_validate(booking).model_dump(mode="json")
+    await save_result(db, user.id, key, request_hash, 201, response)
     confirms.inc()
-    await release(redis, hold.court_id, start, hold.id)
     return response
 
 
-async def cancel(
-    db: AsyncSession, user: User, key: str, booking_id: int
-) -> BookingResponse:
+async def cancel(db: AsyncSession, user: User, key: str, booking_id: int) -> dict:
     request_hash, previous = await lock_key(
         db, user.id, key, "cancel", {"booking_id": booking_id}
     )
@@ -184,10 +175,15 @@ async def cancel(
         return await _replay(db, user, previous)
 
     booking = await get_booking(db, user, booking_id, lock=True)
+    # The booking lock may have waited past a staff removal.
+    if user.role == UserRole.STAFF and booking.user_id != user.id:
+        assigned = await db.scalar(staff_venues(user.id).with_for_update(read=True))
+        if assigned != booking.venue_id:
+            raise NotFoundError()
     if booking.status != "CONFIRMED":
         raise ConflictError("Booking is already cancelled")
     rules = await load_rules(db, booking.venue_id, booking.rule_version)
-    now = datetime.now(UTC)
+    now = await db.scalar(select(func.clock_timestamp()))
     if booking.start <= now:
         raise ConflictError("Booking has already started")
 
@@ -196,13 +192,12 @@ async def cancel(
         Policy.model_validate(rules.body),
         booking.rule_version,
     )
+    await notify(db, booking.venue_id, booking.court_id, "booking", booking.user_id)
     booking.status = "CANCELLED"
     booking.cancelled_at = now
     booking.refund_paise = decision.outcome
-    response = BookingResponse.model_validate(booking)
-    await save_result(
-        db, user.id, key, request_hash, 200, response.model_dump(mode="json")
-    )
+    response = BookingResponse.model_validate(booking).model_dump(mode="json")
+    await save_result(db, user.id, key, request_hash, 200, response)
     logger.info(
         "booking_cancelled",
         booking_id=booking_id,

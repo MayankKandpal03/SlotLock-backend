@@ -1,5 +1,32 @@
 # SlotLock verification
 
+## 2026-12-30 booking audit
+
+All 56 tests passed on disposable PostgreSQL and Redis. Ruff, mypy, the
+cleanup worker, receipt backfill, schema comparison and the migration round
+trip passed. The API returned a success for all 41 documented operations,
+including the event stream in Chromium. All 30 bearer-protected operations
+returned 401 without a token.
+
+Both orders of staff removal and cancellation completed without a lock
+timeout. Removal first blocked the cancellation. Cancellation first saved
+one refund and one retry result. With two Uvicorn workers, 12 competing
+confirmations produced one 201 and eleven 409s. The same test then sent 12
+cancellations and received one 200 and eleven 409s.
+
+## 2026-12-23 booking and dashboard
+
+All 50 tests passed against temporary PostgreSQL and Redis. The worker, receipt
+backfill, full downgrade and upgrade, schema comparison, Ruff and mypy passed.
+Tests include simultaneous requests across courts, hold expiry and replacement,
+IST midnight, closure and archive races, ongoing bookings, staff removal,
+versioned weekday and court prices, and upcoming booking pagination.
+
+In the real Chromium race, two independent customers selected the same court
+and time. One hold returned 201 and the other returned 409, with one booking
+confirmed. Repeating with the temporary Redis instance stopped after login
+gave the same result. The earlier results below describe the previous design.
+
 ## 2026-12-18 audit fixes
 
 All 41 tests passed in 41.538 seconds on temporary PostgreSQL and Redis.

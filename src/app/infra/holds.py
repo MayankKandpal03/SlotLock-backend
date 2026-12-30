@@ -1,14 +1,9 @@
-from datetime import UTC, datetime
-from uuid import UUID
-
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from ..core import settings
-from ..core.errors import ConflictError, HoldExpiredError, RateLimitError
+from ..core.errors import RateLimitError
 from ..core.observability import redis_degraded
-from ..model import HoldReceipt
-from ..model.booking import slot_bounds
 
 TTL_SECONDS = 300
 
@@ -31,20 +26,8 @@ redis.call('EXPIRE', KEYS[1], cap * interval)
 return wait
 """
 
-RELEASE = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-    return redis.call('DEL', KEYS[1])
-end
-return 0
-"""
 
-
-def slot_key(court_id: int, start: datetime) -> str:
-    return f"slotlock:hold:{court_id}:{int(start.timestamp())}"
-
-
-async def spend_token(redis: Redis, user_id: int) -> bool:
-    """Return False when this request must proceed without Redis."""
+async def spend_token(redis: Redis, user_id: int) -> None:
     try:
         wait = await redis.eval(
             BUCKET,
@@ -55,44 +38,6 @@ async def spend_token(redis: Redis, user_id: int) -> bool:
         )
     except (RedisError, OSError) as exc:
         redis_degraded("bucket", exc)
-        return False
+        return
     if wait:
         raise RateLimitError(int(wait))
-    return True
-
-
-async def acquire(redis: Redis, hold: HoldReceipt) -> bool:
-    start, _ = slot_bounds(hold.during)
-    ttl_ms = int((hold.expires_at - datetime.now(UTC)).total_seconds() * 1000)
-    if ttl_ms <= 0:
-        raise HoldExpiredError()
-    try:
-        acquired = await redis.set(
-            slot_key(hold.court_id, start), str(hold.id), nx=True, px=ttl_ms
-        )
-    except (RedisError, OSError) as exc:
-        redis_degraded("acquire", exc)
-        return False
-    if not acquired:
-        raise ConflictError("Slot is held")
-    return True
-
-
-async def release(redis: Redis, court_id: int, start: datetime, hold_id: UUID) -> None:
-    try:
-        await redis.eval(RELEASE, 1, slot_key(court_id, start), str(hold_id))
-    except (RedisError, OSError) as exc:
-        redis_degraded("release", exc)
-
-
-async def held_starts(
-    redis: Redis, court_id: int, starts: list[datetime]
-) -> set[datetime]:
-    if not starts:
-        return set()
-    try:
-        values = await redis.mget([slot_key(court_id, start) for start in starts])
-    except (RedisError, OSError) as exc:
-        redis_degraded("grid", exc)
-        return set()
-    return {start for start, value in zip(starts, values, strict=True) if value}

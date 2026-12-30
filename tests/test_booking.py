@@ -6,18 +6,27 @@ from uuid import UUID, uuid4
 
 from redis.asyncio import Redis
 from redis.exceptions import TimeoutError as RedisTimeout
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import AsyncSessionLocal, engine, settings
-from app.infra.holds import release, slot_key
 from app.main import app
 from app.model import Booking, HoldReceipt, IdempotencyKey
-from app.service import booking, hold
+from app.service import booking
 from app.service.idempotency import lock_key
 from app.worker import purge_expired_holds
 
 from .support import POLICY, BookingCase, auth
+
+
+async def wait_for_blocked_request(db):
+    blocked = text(
+        "SELECT 1 FROM pg_locks WHERE NOT granted "
+        "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+    )
+    async with asyncio.timeout(3):
+        while not await db.scalar(blocked):
+            await asyncio.sleep(0.01)
 
 
 class Bookings(BookingCase):
@@ -75,19 +84,14 @@ class Bookings(BookingCase):
         )
         self.assertEqual((await self.confirm(first)).status_code, 410)
         second = await self.hold()
-        start = datetime.fromisoformat(self.slot["start"])
-        await release(self.redis, self.court, start, first)
-        key = slot_key(self.court, start)
-        self.assertEqual(await self.redis.get(key), second.encode())
-        self.assertTrue(0 < await self.redis.pttl(key) <= 300000)
-        self.assertFalse(await self.redis.exists("slotlock:hold:id:" + second))
+        stale = await self.client.delete(path, headers=auth(self.customer))
+        self.assertEqual(stale.status_code, 410)
+        self.assertEqual((await self.grid())[1]["status"], "HELD")
         self.assertEqual((await self.confirm(second)).status_code, 201)
-        self.assertFalse(await self.redis.exists(key))
         booked = await self.client.post(
             "/holds", headers=auth(self.customer), json=self.slot
         )
         self.assertEqual(booked.status_code, 409)
-        self.assertFalse(await self.redis.exists(key))
 
     async def test_assisted_channels_and_revocation(self):
         await self.invite()
@@ -135,6 +139,48 @@ class Bookings(BookingCase):
                 404,
             )
 
+    async def test_revoked_staff_cannot_cancel_after_waiting_for_booking(self):
+        await self.invite()
+        customer, _ = await self.account()
+        bid = (await self.confirm(await self.hold(customer), customer)).json()["id"]
+        key = uuid4().hex
+        async with asyncio.TaskGroup() as tasks, AsyncSessionLocal.begin() as db:
+            await db.get(Booking, bid, with_for_update=True)
+            pending = tasks.create_task(self.cancel(bid, key=key))
+            await wait_for_blocked_request(db)
+            removed = await self.client.delete(
+                f"{self.venue}/staff/{self.user_id}", headers=auth(self.owner)
+            )
+            self.assertEqual(removed.status_code, 204)
+        self.assertEqual(pending.result().status_code, 404)
+        async with AsyncSessionLocal() as db:
+            row = await db.get(Booking, bid)
+            self.assertEqual(row.status, "CONFIRMED")
+            self.assertIsNone(row.refund_paise)
+            self.assertIsNone(await db.get(IdempotencyKey, (self.user_id, key)))
+
+    async def test_removal_waits_for_authorized_cancellation_without_deadlock(self):
+        await self.invite()
+        customer, _ = await self.account()
+        bid = (await self.confirm(await self.hold(customer), customer)).json()["id"]
+        save = booking.save_result
+
+        async def revoke_before_save(db, *args):
+            async with asyncio.TaskGroup() as tasks:
+                removed = tasks.create_task(
+                    self.client.delete(
+                        f"{self.venue}/staff/{self.user_id}", headers=auth(self.owner)
+                    )
+                )
+                await wait_for_blocked_request(db)
+                await save(db, *args)
+            self.assertEqual(removed.result().status_code, 204)
+
+        key = uuid4().hex
+        with patch.object(booking, "save_result", revoke_before_save):
+            self.assertEqual((await self.cancel(bid, key=key)).status_code, 200)
+        self.assertEqual((await self.cancel(bid, key=key)).status_code, 404)
+
     async def test_promotion_does_not_lose_personal_hold(self):
         receipt = await self.hold()
         self.venue_data["name"] = uuid4().hex
@@ -151,6 +197,11 @@ class Bookings(BookingCase):
         booking = await self.confirm(receipt)
         self.assertEqual(booking.status_code, 201)
         self.assertEqual(booking.json()["user_id"], self.user_id)
+        page = await self.client.get(
+            "/bookings?mine=true&limit=1", headers=auth(self.customer)
+        )
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.json()["items"], [booking.json()])
         self.assertEqual((await self.cancel(booking.json()["id"])).status_code, 200)
 
     async def test_manager_can_complete_but_not_redirect_personal_hold(self):
@@ -237,6 +288,11 @@ class Bookings(BookingCase):
 
         confirmed = await self.confirm(receipt, staff)
         self.assertEqual(confirmed.status_code, 201)
+        personal = await self.client.get(
+            "/bookings?mine=true&limit=1", headers=auth(staff)
+        )
+        self.assertEqual(personal.status_code, 200)
+        self.assertEqual(personal.json(), {"items": [], "next_cursor": None})
         self.assertEqual(confirmed.json()["user_id"], customer_id)
         bid = confirmed.json()["id"]
         for token in (
@@ -319,6 +375,113 @@ class Bookings(BookingCase):
         )
         self.assertEqual([r["id"] for r in cancelled.json()["items"]], [bid])
 
+    async def test_upcoming_is_ordered_before_pagination(self):
+        ids = []
+        for slot in await self.grid():
+            receipt = await self.hold(
+                slot=dict(
+                    court_id=self.court,
+                    start=slot["start"],
+                    end=slot["end"],
+                )
+            )
+            ids.append((await self.confirm(receipt)).json()["id"])
+        params = {"period": "upcoming", "status": "CONFIRMED", "limit": 1}
+        for booking_id in ids:
+            result = await self.client.get(
+                "/bookings", params=params, headers=auth(self.customer)
+            )
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual([b["id"] for b in result.json()["items"]], [booking_id])
+            params["cursor"] = result.json()["next_cursor"]
+        self.assertIsNone(params["cursor"])
+        past = await self.client.get(
+            "/bookings?period=past", headers=auth(self.customer)
+        )
+        self.assertEqual(past.json()["items"], [])
+
+    async def test_one_personal_hold_across_slots(self):
+        slots = await self.grid()
+        second = await self.client.post(
+            self.venue + "/courts",
+            headers=auth(self.owner),
+            json={**self.court_data, "name": "Court 2"},
+        )
+        self.assertEqual(second.status_code, 201)
+        other = second.json()["id"]
+        attempts = await asyncio.gather(
+            *(
+                self.client.post(
+                    "/holds",
+                    headers=auth(self.customer),
+                    json={
+                        "court_id": court,
+                        "start": slot["start"],
+                        "end": slot["end"],
+                    },
+                )
+                for court, slot in zip(
+                    [self.court, other, self.court], slots, strict=True
+                )
+            )
+        )
+        self.assertEqual(sorted(r.status_code for r in attempts), [201, 409, 409])
+        slots = await self.grid()
+        self.grid_path = f"/courts/{other}/availability?date={self.date}"
+        held = [s for s in slots + await self.grid() if s["status"] == "HELD"]
+        self.assertEqual(len(held), 1)
+        self.assertTrue(held[0]["held_until"])
+
+    async def test_expired_receipt_cannot_displace_replacement_hold(self):
+        old = await self.hold()
+        async with AsyncSessionLocal.begin() as db:
+            await db.execute(
+                update(HoldReceipt)
+                .where(HoldReceipt.id == UUID(old))
+                .values(expires_at=func.clock_timestamp() - timedelta(seconds=1))
+            )
+        other, _ = await self.account()
+        replacement = await self.hold(other)
+        self.assertEqual((await self.confirm(old)).status_code, 410)
+        self.assertEqual((await self.confirm(replacement, other)).status_code, 201)
+
+    async def test_own_active_holds(self):
+        async def active(token):
+            result = await self.client.get("/holds", headers=auth(token))
+            self.assertEqual(result.status_code, 200)
+            return result.json()
+
+        hold = await self.hold()
+        self.assertEqual(await active(self.owner), [])
+        self.assertEqual((await active(self.customer))[0]["hold_id"], hold)
+        await self.confirm(hold)
+        self.assertEqual(await active(self.customer), [])
+
+    async def test_ist_midnight(self):
+        response = await self.client.post(
+            self.venue + "/courts",
+            headers=auth(self.owner),
+            json={
+                **self.court_data,
+                "name": "Early",
+                "opens_at": "00:00",
+                "closes_at": "02:00",
+            },
+        )
+        self.court = response.json()["id"]
+        self.grid_path = f"/courts/{self.court}/availability?date={self.date}"
+        slot = (await self.grid())[0]
+        self.assertEqual(slot["start"], self.date + "T00:00:00+05:30")
+        receipt = await self.hold(
+            slot={"court_id": self.court, "start": slot["start"], "end": slot["end"]}
+        )
+        booking = (await self.confirm(receipt)).json()
+        self.assertEqual(booking["start"], slot["start"])
+        found = await self.client.get(
+            "/bookings", headers=auth(self.owner), params={"date": self.date}
+        )
+        self.assertEqual(found.json()["items"][0]["start"], slot["start"])
+
     async def test_parallel_holds_and_confirms(self):
         attempts = await asyncio.gather(
             *(
@@ -345,7 +508,7 @@ class Bookings(BookingCase):
             self.assertEqual(rows[0].status, "CANCELLED")
             self.assertEqual(rows[0].refund_paise, 15002)
 
-    async def test_redis_down_different_receipts_one_winner(self):
+    async def test_redis_down_one_exclusive_hold(self):
         missing = os.environ["SLOTLOCK_TEST_DIR"] + "/missing.sock"
         async with Redis.from_url("unix://" + missing) as offline:
             with patch.object(app.state, "redis", offline):
@@ -355,18 +518,38 @@ class Bookings(BookingCase):
                 self.assertEqual(
                     (await self.client.post("/auth/refresh")).status_code, 503
                 )
-                receipts = await asyncio.gather(*(self.hold() for _ in range(8)))
-                keys = [uuid4().hex for _ in receipts]
-                results = await asyncio.gather(
-                    *(self.confirm(r, key=k) for r, k in zip(receipts, keys))
+                attempts = await asyncio.gather(
+                    *(
+                        self.client.post("/holds", headers=auth(token), json=self.slot)
+                        for token in [self.owner, self.customer] * 4
+                    )
                 )
                 self.assertEqual(
-                    sorted(r.status_code for r in results), [201] + [409] * 7
+                    sorted(r.status_code for r in attempts), [201] + [409] * 7
                 )
+                receipt = next(
+                    r.json()["hold_id"] for r in attempts if r.status_code == 201
+                )
+                self.assertEqual((await self.grid())[1]["status"], "HELD")
+                key = uuid4().hex
+                async with AsyncSessionLocal() as db:
+                    hold = await db.get(HoldReceipt, UUID(receipt))
+                    args = (
+                        {}
+                        if hold.is_personal
+                        else dict(
+                            channel="walkin",
+                            customer_name="Player",
+                            customer_phone="9000000000",
+                        )
+                    )
+                    token = self.customer if hold.is_personal else self.owner
+                result = await self.confirm(receipt, token, key, **args)
+                self.assertEqual(result.status_code, 201)
                 self.assertEqual((await self.grid())[1]["status"], "BOOKED")
-        for receipt, key, result in zip(receipts, keys, results):
-            replay = await self.confirm(receipt, key=key)
-            self.assertEqual(replay.status_code, result.status_code)
+        self.assertEqual(
+            (await self.confirm(receipt, token, key, **args)).json(), result.json()
+        )
         async with AsyncSessionLocal() as db:
             self.assertEqual(
                 await db.scalar(
@@ -420,10 +603,25 @@ class Bookings(BookingCase):
         original_zone = datetime.fromisoformat(self.slot["start"]).tzinfo
         created = datetime.fromisoformat(snapshot["created_at"])
         snapshot["created_at"] = created.astimezone(original_zone).isoformat()
+        bid = snapshot["id"]
+        cancel_key = uuid4().hex
+        cancelled = (await self.cancel(bid, key=cancel_key)).json()
+        for body in (snapshot, cancelled):
+            for field in ("start", "end"):
+                self.assertTrue(body[field].endswith("+05:30"))
+                body[field] = (
+                    datetime.fromisoformat(body[field]).astimezone(UTC).isoformat()
+                )
         async with AsyncSessionLocal.begin() as db:
             saved = await db.get(IdempotencyKey, (self.user_id, key))
             saved.response_body = snapshot
+            saved = await db.get(IdempotencyKey, (self.user_id, cancel_key))
+            saved.response_body = cancelled
         self.assertEqual((await self.confirm(receipt, key=key)).json(), snapshot)
+        self.assertEqual((await self.cancel(bid, key=cancel_key)).json(), cancelled)
+        self.assertEqual((await self.cancel(bid, key=key)).status_code, 422)
+        fresh = await self.client.get(f"/bookings/{bid}", headers=auth(self.customer))
+        self.assertEqual(fresh.json()["start"], self.slot["start"])
 
     async def test_failed_key_write_rolls_back_confirm_and_cancel(self):
         receipt = await self.hold()
@@ -483,30 +681,8 @@ class Bookings(BookingCase):
             ready = await self.client.get("/readyz")
             self.assertEqual(ready.json()["redis"], "degraded")
             receipt = await self.hold()
-            self.assertEqual((await self.grid())[1]["status"], "FREE")
+            self.assertEqual((await self.grid())[1]["status"], "HELD")
         self.assertEqual((await self.confirm(receipt)).status_code, 201)
-
-    async def test_expiry_during_acquisition_rolls_back(self):
-        start = datetime.fromisoformat(self.slot["start"])
-        original = hold.cache.acquire
-
-        async def delayed(redis, receipt):
-            acquired = await original(redis, receipt)
-            receipt.expires_at = datetime.now(UTC) - timedelta(seconds=1)
-            return acquired
-
-        with patch.object(hold.cache, "acquire", delayed):
-            response = await self.client.post(
-                "/holds", headers=auth(self.customer), json=self.slot
-            )
-        self.assertEqual(response.status_code, 410)
-        self.assertIsNone(await self.redis.get(slot_key(self.court, start)))
-        async with AsyncSessionLocal() as db:
-            self.assertIsNone(
-                await db.scalar(
-                    select(HoldReceipt).where(HoldReceipt.court_id == self.court)
-                )
-            )
 
     async def test_expiry_during_flush_rolls_back_receipt(self):
         flush = AsyncSession.flush
@@ -533,20 +709,24 @@ class Bookings(BookingCase):
     async def test_worker_skips_locked_receipts_and_preserves_live(self):
         expired = await self.hold()
         other = (await self.grid())[0]
-        active = await self.hold(
-            slot={"court_id": self.court, "start": other["start"], "end": other["end"]}
-        )
         async with AsyncSessionLocal.begin() as db:
             await db.execute(
                 update(HoldReceipt)
                 .where(HoldReceipt.id == UUID(expired))
                 .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
             )
+        active = await self.hold(
+            slot={"court_id": self.court, "start": other["start"], "end": other["end"]}
+        )
         self.assertEqual((await self.confirm(expired)).status_code, 410)
         async with AsyncSessionLocal() as db:
             await db.get(HoldReceipt, UUID(expired), with_for_update=True)
-            self.assertEqual(await purge_expired_holds(), 0)
+            await purge_expired_holds()
+        async with AsyncSessionLocal() as db:
+            self.assertIsNotNone(await db.get(HoldReceipt, UUID(expired)))
         self.assertEqual(await purge_expired_holds(), 1)
+        async with AsyncSessionLocal() as db:
+            self.assertIsNone(await db.get(HoldReceipt, UUID(expired)))
         self.assertEqual((await self.confirm(active)).status_code, 201)
 
     async def test_token_bucket_and_explicit_retry_after(self):

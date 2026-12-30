@@ -7,7 +7,7 @@ Paths in this table are relative to `src/app/`.
 | File | Responsibility |
 | --- | --- |
 | `__init__.py` | Development entry point. Disables raw access logging. |
-| `main.py` | FastAPI, Redis lifespan, database cleanup, CORS, shared error schemas, request instrumentation and all six routers. |
+| `main.py` | FastAPI, Redis lifespan, database cleanup, CORS, shared error schemas, request instrumentation and API routers. |
 | `core/config.py` | Validated settings, including metrics access and bucket capacity and refill. |
 | `core/security.py` | JWT helpers and bounded password hashing and verification in worker threads. |
 | `core/db.py` | Async engine, session factory and rollback on request exit. |
@@ -19,18 +19,19 @@ Paths in this table are relative to `src/app/`.
 | `schema/auth.py`, `schema/__init__.py` | AccessTokenResponse export, account and error payloads. |
 | `route/auth.py` | Original 12 endpoints, unified signup and bearer profile. Typed cookie options. |
 | `model/__init__.py` | Imports all ORM mappings for Alembic. |
-| `model/venue.py` | Venue, Court, VenueStaff and Ruleset. Acceptance and version uniqueness are enforced by PostgreSQL. |
+| `model/venue.py` | Venue, Court, Closure, VenueStaff and Ruleset. Acceptance and version uniqueness are enforced by PostgreSQL. |
 | `model/booking.py` | HoldReceipt, Booking, IdempotencyKey, channel/status values, finite range helper, composite FKs and exclusion constraint. |
-| `schema/common.py`, `service/pagination.py` | Bounded identifiers, inputs, local dates, page parameters and descending cursor comparison. |
-| `schema/venue.py`, `service/venue.py` | Court hours and venue input validation, ownership, catalog, staff invitation, acceptance and revocation. Venue zones must also be recognized by PostgreSQL. |
+| `schema/common.py`, `service/pagination.py` | Bounded identifiers, inputs, local dates, page parameters and cursor comparisons by creation time or upcoming slot start. |
+| `schema/venue.py`, `service/venue.py` | IST scheduling, ownership, catalog, archive checks, closures, staff directory and membership. |
 | `schema/rules.py`, `service/rules.py` | Safe bounded YAML loading, typed pricing and refund tiers, immutable publication and version reads. |
 | `domain/__init__.py`, `domain/rules.py` | Pure pricing and refund logic, independent of Redis or PostgreSQL. |
 | `route/venue.py` | Catalog, management, staff and rules endpoints with role dependencies and a sample policy. |
 | `domain/slots.py` | Build UTC intervals from local calendar boundaries. At repeated hours open at the earlier instant and close at the later one. Advance nonexistent boundaries to the next real minute. |
 | `schema/hold.py`, `route/hold.py` | Offset-aware hold input, quote and grid output, day grid and release endpoints. |
-| `infra/__init__.py`, `infra/holds.py` | Redis Lua operations, expiry, fail-open counter reporting and batched day-grid reads. |
-| `service/availability.py` | Merge ordered confirmed ranges and held start times with current local pricing. |
-| `service/hold.py` | Enforce exact future slot alignment, freeze quote, lock receipts and release safely. |
+| `infra/__init__.py`, `infra/holds.py` | Redis token bucket and failure reporting. |
+| `service/availability.py` | Read holds and confirmations in one statement, then combine them with closures and IST prices. |
+| `infra/realtime.py`, `route/events.py` | PostgreSQL notifications and authenticated SSE. |
+| `service/hold.py` | Lock the court and account, enforce one personal hold, freeze the quote, list current holds and release receipts. |
 | `schema/booking.py`, `route/booking.py` | Channel-specific input, filters, booking responses and required Idempotency-Key on confirm and cancel. |
 | `service/idempotency.py` | Nonblocking PostgreSQL transaction lock and per-user response persistence. |
 | `service/booking.py` | Booking scope, row locks, exclusion conflict handling, original-policy refunds and replay. |
@@ -72,10 +73,9 @@ The service checks ownership or accepted membership for the requested venue.
   require current access. `Booking.start` and `Booking.end` expose the range for
   attribute-based response validation. Booking audit timestamps use UTC for
   new writes and reads. Older idempotency records retain their saved offsets.
-- Redis only needs one slot key. No backend code looked up a hold by the
-  old reverse JSON key. External integrations must use API receipts.
-  Compare-and-delete protects a successor when cleanup is delayed. Holds,
-  availability and readiness return database connections before Redis waits.
+- The availability query checks live PostgreSQL receipts and confirmed bookings
+  together. Redis limits hold attempts. Losing Redis cannot create duplicate
+  reservations. The database publishes venue and court identifiers on commit.
 - The downgrade in `0020de942548_initial_migration.py` removes the PostgreSQL
   role type after dropping users. A clean rebuild can recreate it.
 
@@ -89,5 +89,6 @@ The service checks ownership or accepted membership for the requested venue.
 | `tests/test_auth.py` | Registration, token rotation, session revocation, reset mail, credential checks and hashing bounds |
 | `tests/test_venue.py` | Access, staff races, pricing history, local time boundaries, validation, OpenAPI and operations |
 | `tests/test_booking.py` | App and assisted bookings, rollback, retries, exclusion, Redis outage, expiry and worker locking |
+| `tests/test_dashboard.py` | Staff directory, pauses, archive races and pricing overrides |
 
 See [local verification results](../RESULTS.md) for the observed database outcomes.

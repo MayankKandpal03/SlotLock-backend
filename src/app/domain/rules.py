@@ -2,9 +2,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from ..schema.rules import Policy
+from ..schema.rules import Day, Policy
 
-WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+WEEKDAYS: tuple[Day, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 @dataclass(frozen=True)
@@ -12,6 +12,7 @@ class Facts:
     local_start: datetime
     now: datetime | None = None
     paid_paise: int | None = None
+    court_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -36,16 +37,22 @@ def decide(facts: Facts, ruleset: Policy, version: int) -> Decision:
                 )
         raise ValueError("Booking already started")
 
-    price = ruleset.pricing.base_paise
-    peak = ruleset.pricing.peak
+    pricing = ruleset.pricing
+    schedule = next(
+        (c for c in pricing.courts if c.court_id == facts.court_id), pricing
+    )
     start = facts.local_start
-    if (
-        peak
-        and WEEKDAYS[start.weekday()] in peak.days
-        and peak.start <= start.strftime("%H:%M") < peak.end
-    ):
-        amount = Decimal(price) * peak.multiplier
-        return Decision(
-            int(amount.to_integral_value(rounding=ROUND_HALF_UP)), ("peak",), version
-        )
-    return Decision(price, ("base",), version)
+    day = WEEKDAYS[start.weekday()]
+    price = schedule.weekday_paise.get(day, schedule.base_paise)
+    clock = start.strftime("%H:%M")
+    for window in schedule.periods:
+        if day in window.days and window.start <= clock < window.end:
+            amount = Decimal(price) * window.multiplier
+            return Decision(
+                int(amount.to_integral_value(rounding=ROUND_HALF_UP)),
+                ("peak",),
+                version,
+            )
+    return Decision(
+        price, ("weekday" if day in schedule.weekday_paise else "base",), version
+    )

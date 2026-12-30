@@ -1,35 +1,24 @@
 from datetime import datetime, time
 from typing import Self
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from .common import Id, Input, Name, Output
+from .common import Id, Input, Name, Output, PageRequest, Timestamp
+
+
+class VenueFilters(PageRequest):
+    mine: bool = False
 
 
 class VenueRequest(Input):
     name: Name
     address: str = Field(min_length=1, max_length=300, pattern=r"^[^\x00-\x1f]+$")
-    timezone: str = Field(min_length=1, max_length=64, examples=["Asia/Kolkata"])
 
     @field_validator("address", mode="before")
     @classmethod
     def strip_address(cls, value):
         return value.strip() if isinstance(value, str) else value
-
-    @field_validator("timezone")
-    @classmethod
-    def valid_timezone(cls, value: str) -> str:
-        if value in {"localtime", "posixrules", "Factory"} or value.startswith(
-            ("right/", "posix/")
-        ):
-            raise PydanticCustomError("venue_timezone", "Use a portable IANA time zone")
-        try:
-            ZoneInfo(value)
-        except (ValueError, ZoneInfoNotFoundError, OSError) as exc:
-            raise PydanticCustomError("venue_timezone", "Unknown time zone") from exc
-        return value
 
 
 class CourtRequest(Input):
@@ -73,6 +62,39 @@ class StaffResponse(Output):
     venue_id: int
     user_id: int
     accepted_at: datetime | None
+
+
+class StaffMember(StaffResponse):
+    username: str
+
+
+class ClosureRequest(Input):
+    court_id: Id | None = Field(default=None, strict=True)
+    start: Timestamp | None = None
+    end: Timestamp | None = None
+
+    @model_validator(mode="after")
+    def validate_range(self) -> Self:
+        if (self.start is None) != (self.end is None) or (
+            self.start and self.end and self.start >= self.end
+        ):
+            raise PydanticCustomError(
+                "closure_range", "Enter both times with the end after the start"
+            )
+        if self.start is not None and "court_id" not in self.model_fields_set:
+            raise PydanticCustomError(
+                "closure_range",
+                "Choose a court or send court_id as null for all courts",
+            )
+        return self
+
+
+class ClosureResponse(Output):
+    id: int
+    venue_id: int
+    court_id: int | None
+    start: datetime | None
+    end: datetime | None
 
 
 class VenueResponse(Output):

@@ -46,7 +46,11 @@ def _slot_constraints():
 
 class HoldReceipt(Base):
     __tablename__ = "hold_receipts"
-    __table_args__ = _slot_constraints()
+    __table_args__ = (
+        *_slot_constraints(),
+        Index("ix_hold_court_expiry", "court_id", "expires_at"),
+        Index("ix_hold_user_expiry", "user_id", "expires_at"),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     is_personal: Mapped[bool]

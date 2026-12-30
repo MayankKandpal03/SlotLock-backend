@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -33,6 +34,8 @@ class ConfirmRequest(Input):
 
 
 class BookingFilters(PageRequest):
+    mine: bool = False
+    period: Literal["upcoming", "past"] | None = None
     venue_id: Id | None = None
     court_id: Id | None = None
     date: LocalDate | None = None
@@ -57,11 +60,15 @@ class BookingResponse(Output):
     created_at: datetime
     cancelled_at: datetime | None
 
-    @field_validator("created_at", "cancelled_at", mode="before")
+    @field_validator("start", "end")
     @classmethod
-    def utc_timestamp(cls, value):
-        # Preserve the offset in previously saved idempotency responses.
-        return value.astimezone(UTC) if isinstance(value, datetime) else value
+    def ist_slot(cls, value: datetime) -> datetime:
+        return value.astimezone(ZoneInfo("Asia/Kolkata"))
+
+    @field_validator("created_at", "cancelled_at")
+    @classmethod
+    def utc_timestamp(cls, value: datetime | None) -> datetime | None:
+        return value.astimezone(UTC) if value else None
 
 
 class BookingPage(Output):

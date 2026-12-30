@@ -180,7 +180,7 @@ class Venues(VenueCase):
             headers=auth(self.owner),
             json={**self.venue_data, "timezone": "localtime"},
         )
-        self.assertIn("IANA", invalid.json()["errors"][0]["message"])
+        self.assertEqual(invalid.status_code, 422)
         invalid = await self.client.post(
             "/auth/login",
             json={"password": "PRIVATE", "email": "PRIVATE", "PRIVATE": "secret"},
@@ -211,6 +211,7 @@ class Operations(ApiCase):
                 with self.subTest(method=method, path=path):
                     url = path.format(
                         court_id=1,
+                        closure_id=1,
                         venue_id=1,
                         booking_id=1,
                         user_id=1,
@@ -220,12 +221,12 @@ class Operations(ApiCase):
                     denied = await self.client.request(method, url)
                     self.assertEqual(denied.status_code, 401)
                     self.assertEqual(denied.headers["www-authenticate"], "Bearer")
-        self.assertEqual(protected, 22)
+        self.assertEqual(protected, 30)
 
     async def test_docs_routes_health_and_metrics(self):
         self.assertEqual((await self.client.get("/docs")).status_code, 200)
         schema = (await self.client.get("/openapi.json")).json()
-        self.assertEqual(sum(len(ops) for ops in schema["paths"].values()), 33)
+        self.assertEqual(sum(len(ops) for ops in schema["paths"].values()), 41)
         self.assertIn(
             "Idempotency-Key",
             [p["name"] for p in schema["paths"]["/confirm"]["post"]["parameters"]],

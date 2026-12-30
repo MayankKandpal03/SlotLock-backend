@@ -72,9 +72,10 @@ The revision chain in **this checkout** is:
 | `7ac11e5b934a` | Venues, courts, venue staff, versioned policies, hold receipts, bookings and idempotency keys. Adds the partial GiST exclusion constraint and pagination indexes. |
 | `81b5742f73c6` | Unique originating hold UUID on bookings, including cancelled bookings. Assigns synthetic IDs to any rows predating this column. |
 | `3e60c2bbcf81` | Records whether the hold was created as a customer. Existing receipts use the holder’s current role. |
+| `43d80d736ca1` | Standardize venue schedules to Asia/Kolkata, keep booking instants and index expiring holds. |
+| `d8a6bf957022` | Archive venues and courts, enforce names among active listings and store closures. |
 
-Drain writes and let holds expire for five minutes before upgrading if roles
-have changed. The earlier schema kept no role history for active receipts.
+For the December 23 upgrade, stop all old API workers and wait five minutes for legacy holds to expire. Run `alembic upgrade head` before starting the new API. A downgrade cannot restore previous timezone labels or archived state and may fail if an archived name was reused. Take a backup before migrating.
 
 If a previous database reports a different initial revision (older notes mention
 `dda8ac389478`), reconcile its migration history and schema before upgrading.
@@ -91,7 +92,9 @@ flowchart LR
   API --> Services[Venue, rules, hold and booking services]
   Services --> Domain[Local slots and money decisions]
   Services --> PG
-  Services --> Redis[(Redis bucket and hold keys)]
+  Services --> Redis[(Redis rate limiting)]
+  PG -->|NOTIFY on commit| API
+  API -->|SSE| Client
   Worker[Scheduled receipt cleanup] --> PG
 ```
 
@@ -107,8 +110,8 @@ refresh cookie stays with the correct account. The examples below use the
 existing registration roles `owner` and `user` (customer). The profile ID
 comes from `GET /me`. Supply the access token in **Authorize → HTTPBearer**.
 
-1. Register and log in as an owner. Use `POST /venues` with name, address
-   and an IANA timezone such as `Asia/Kolkata`. Note the returned ID.
+1. Register and log in as an owner. Use `POST /venues` with name and address.
+   The server uses `Asia/Kolkata` for every venue. Note the returned ID.
 2. Call `POST /venues/{venue_id}/courts` with a name, sport, `slot_minutes`
    of 60, `opens_at` of `06:00` and `closes_at` of `23:00`. Opening and
    closing times are local to the same day. Only complete slots are offered.
@@ -120,7 +123,10 @@ comes from `GET /me`. Supply the access token in **Authorize → HTTPBearer**.
 ```yaml
 pricing:
   base_paise: 80000
-  peak: {days: [fri, sat, sun], from: "18:00", to: "22:00", multiplier: 1.5}
+  weekday_paise: {sat: 100000, sun: 100000}
+  windows:
+    - {days: [fri], from: "18:00", to: "22:00", multiplier: 1.25}
+    - {days: [sat, sun], from: "18:00", to: "22:00", multiplier: 1.5}
 cancellation:
   refund_tiers:
     - {hours_before: 24, refund_pct: 100}
@@ -152,15 +158,45 @@ cancellation:
    The owner can withdraw a pending invitation or revoke membership with
    `DELETE /venues/{venue_id}/staff/{user_id}`. An accepted staff member
    returns to the customer role on their next request.
-8. Inspect `GET /bookings` with optional venue_id, court_id, local date and
-   status (CONFIRMED or CANCELLED). Both lists accept limit and cursor.
+8. Inspect `GET /bookings` with optional venue_id, court_id, IST date,
+   status (CONFIRMED or CANCELLED) and period (upcoming or past).
+   Use `mine=true` to list only the signed-in account's personal bookings,
+   including those made before accepting a staff invitation at another venue.
+   Upcoming includes ongoing bookings and sorts by slot start before pagination.
+   Both lists accept limit and cursor.
    Pass next_cursor back with the same filters. Detail is available at
    `GET /bookings/{booking_id}`. Unauthorized detail requests return 404.
 9. Publish a different policy, then use `POST /bookings/{booking_id}/cancel`
    with a **new** key before the start time. The original policy determines
    the refund. The slot should become free. The service records the amount
    without transferring funds. Replaying the confirm key still returns its
-   original snapshot. Read detail for the current state.
+   original snapshot, including its timestamp offsets, if access still holds.
+   A cancellation that waited for the booking row rechecks staff membership
+   before calculating a refund. Revoked access returns 404. Read detail for
+   the current state.
+
+## Booking and dashboard operations
+
+- The weekday price overrides `base_paise`. A matching multiplier applies once to the start time in IST. Pricing windows must not overlap on the same day. Existing single `peak` rules continue to work. The optional `pricing.courts` list contains complete schedules with an active `court_id`, `base_paise` and optional weekday prices and windows. Court schedules replace venue defaults. Existing holds and bookings retain the quoted price and rule version.
+- `GET /holds` returns only the caller’s unexpired reservations. A customer gets one active personal hold across courts. Staff can keep separate assisted holds. PostgreSQL protects both holds and bookings even when the Redis limiter is unavailable.
+- `GET /events` is an authenticated server-sent event stream. Forward the Authorization header and disable proxy buffering. One listener per API process needs a persistent PostgreSQL connection. Use a session-capable connection for LISTEN. Each data line contains a venue and court ID separated by a comma. Zero stands for all in scope. Subscribe to `hold`, `booking`, `my-hold` and `my-booking` as well as unnamed refresh events. The server selects the `my-` prefix per session. Refresh on reconnect and check active holds at expiry.
+- Owners can list staff and invitations with `GET /venues/{id}/staff`. Remove access or withdraw an invitation with `DELETE /venues/{id}/staff/{user_id}`.
+- Owners use `GET` and `POST /venues/{id}/closures`. An empty JSON object pauses the venue indefinitely. Supply `court_id` to pause one court. For a scheduled closure send an explicit court ID or `"court_id": null` for all courts, plus ISO `start` and `end` timestamps with offsets and years 2–9998. An overlap blocks new holds. Existing holds may still confirm. `DELETE /venues/{id}/closures/{closure_id}` removes the restriction.
+- Owner-only `DELETE /venues/{id}` and `DELETE /venues/{id}/courts/{court_id}` archive active listings. Active holds and unfinished confirmed bookings return 409. Archiving a venue removes its staff assignments and invitations. Booking views can request the original names with `GET /venues/{id}?history=true`.
+
+### Reviewing old closure dates
+
+On databases that accepted earlier timestamp formats, this read-only check
+lists records near the date limits. Check the instants with the owner before
+removing a closure by ID. The application leaves existing dates unchanged.
+
+```sql
+SELECT venue_id, id, court_id, start AT TIME ZONE 'UTC' AS start_utc,
+       "end" AT TIME ZONE 'UTC' AS end_utc
+FROM closures
+WHERE start < TIMESTAMPTZ '0002-01-01 00:00:00+00'
+   OR "end" >= TIMESTAMPTZ '9999-01-01 00:00:00+00';
+```
 
 ## Operations
 

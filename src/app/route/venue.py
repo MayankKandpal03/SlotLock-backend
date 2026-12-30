@@ -5,14 +5,18 @@ from fastapi import APIRouter, Body, Depends, Query
 from ..dependencies.auth import CurrentUser, require_roles
 from ..dependencies.db import DBSession
 from ..model import User, UserRole
-from ..schema.common import Id, PageRequest
+from ..schema.common import Id
 from ..schema.rules import RulesResponse
 from ..schema.venue import (
+    ClosureRequest,
+    ClosureResponse,
     CourtRequest,
     CourtResponse,
+    StaffMember,
     StaffRequest,
     StaffResponse,
     VenueDetail,
+    VenueFilters,
     VenuePage,
     VenueRequest,
     VenueResponse,
@@ -42,14 +46,16 @@ async def create_venue(db: DBSession, user: Owner, data: VenueRequest) -> VenueR
 
 @router.get("")
 async def list_venues(
-    db: DBSession, user: CurrentUser, page: Annotated[PageRequest, Query()]
+    db: DBSession, user: CurrentUser, page: Annotated[VenueFilters, Query()]
 ) -> VenuePage:
-    return await venue.list_venues(db, page)
+    return await venue.list_venues(db, page, user.id if page.mine else None)
 
 
 @router.get("/{venue_id}")
-async def venue_detail(db: DBSession, user: CurrentUser, venue_id: Id) -> VenueDetail:
-    return await venue.venue_detail(db, venue_id)
+async def venue_detail(
+    db: DBSession, user: CurrentUser, venue_id: Id, history: bool = False
+) -> VenueDetail:
+    return await venue.venue_detail(db, venue_id, user, history)
 
 
 @router.post("/{venue_id}/courts", status_code=201)
@@ -109,3 +115,41 @@ async def publish_rules(
 async def remove_staff(db: DBSession, user: Owner, venue_id: Id, user_id: Id) -> None:
     """Withdraw an invitation or end staff access at this venue."""
     await venue.remove_staff(db, user, venue_id, user_id)
+
+
+@router.get("/{venue_id}/staff")
+async def list_staff(db: DBSession, user: Owner, venue_id: Id) -> list[StaffMember]:
+    return await venue.staff_directory(db, user, venue_id)
+
+
+@router.delete("/{venue_id}", status_code=204)
+async def archive_venue(db: DBSession, user: Owner, venue_id: Id) -> None:
+    await venue.archive(db, user, venue_id)
+
+
+@router.delete("/{venue_id}/courts/{court_id}", status_code=204)
+async def archive_court(db: DBSession, user: Owner, venue_id: Id, court_id: Id) -> None:
+    await venue.archive(db, user, venue_id, court_id)
+
+
+@router.get("/{venue_id}/closures")
+async def list_closures(
+    db: DBSession, user: Owner, venue_id: Id
+) -> list[ClosureResponse]:
+    return [
+        ClosureResponse.model_validate(row)
+        for row in await venue.closures(db, user, venue_id)
+    ]
+
+
+@router.post("/{venue_id}/closures", status_code=201)
+async def pause(
+    db: DBSession, user: Owner, venue_id: Id, data: ClosureRequest
+) -> ClosureResponse:
+    """For scheduled closures supply both offset timestamps and court_id (null for all courts). Omit both times to pause indefinitely."""
+    return ClosureResponse.model_validate(await venue.pause(db, user, venue_id, data))
+
+
+@router.delete("/{venue_id}/closures/{closure_id}", status_code=204)
+async def resume(db: DBSession, user: Owner, venue_id: Id, closure_id: Id) -> None:
+    await venue.resume(db, user, venue_id, closure_id)
