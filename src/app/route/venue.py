@@ -12,6 +12,7 @@ from ..schema.venue import (
     ClosureResponse,
     CourtRequest,
     CourtResponse,
+    StaffInvitation,
     StaffMember,
     StaffRequest,
     StaffResponse,
@@ -74,6 +75,16 @@ async def invite_staff(
     return StaffResponse.model_validate(
         await venue.invite_staff(db, user, venue_id, data.user_id)
     )
+
+
+@router.get("/staff/invitations")
+async def staff_invitations(db: DBSession, user: Customer) -> list[StaffInvitation]:
+    return await venue.staff_invitations(db, user)
+
+
+@router.post("/{venue_id}/staff/reject", status_code=204)
+async def reject_staff(db: DBSession, user: Customer, venue_id: Id) -> None:
+    await venue.reject_staff(db, user, venue_id)
 
 
 @router.post("/{venue_id}/staff/accept")

@@ -68,6 +68,12 @@ class StaffMember(StaffResponse):
     username: str
 
 
+class StaffInvitation(Output):
+    venue_id: int
+    name: str
+    address: str
+
+
 class ClosureRequest(Input):
     court_id: Id | None = Field(default=None, strict=True)
     start: Timestamp | None = None

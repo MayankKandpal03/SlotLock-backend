@@ -150,8 +150,13 @@ cancellation:
    A changed request returns 422, an in-flight key or taken slot 409, and
    an expired or released hold 410.
 7. For assisted bookings the owner invites an existing customer via
-   `POST /venues/{venue_id}/staff` with `user_id`. The invitee calls
-   `POST /venues/{venue_id}/staff/accept`. Verify the role with `GET /me`.
+   `POST /venues/{venue_id}/staff` with `user_id`. Customers list their
+   pending invitations with `GET /venues/staff/invitations` (venue ID, name
+   and address). Use `POST /venues/{venue_id}/staff/reject` to decline
+   one invitation (204). The owner may invite the customer again.
+   Use `POST /venues/{venue_id}/staff/accept` to join one venue and verify
+   the role with `GET /me`. Other invitations remain pending until withdrawn,
+   archived or answered after returning to the customer role.
    Staff or the owner can hold at that venue and confirm with `call`,
    `whatsapp` or `walkin`, plus `customer_name` and `customer_phone`.
    A manager completing a customer's own hold must keep the app channel.

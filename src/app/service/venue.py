@@ -26,6 +26,7 @@ from ..schema.venue import (
     ClosureRequest,
     CourtRequest,
     CourtResponse,
+    StaffInvitation,
     StaffMember,
     VenueDetail,
     VenuePage,
@@ -187,7 +188,23 @@ async def invite_staff(
     return invitation
 
 
-async def accept_staff(db: AsyncSession, user: User, venue_id: int) -> VenueStaff:
+async def staff_invitations(db: AsyncSession, user: User) -> list[StaffInvitation]:
+    rows = await db.execute(
+        select(VenueStaff.venue_id, Venue.name, Venue.address)
+        .join(Venue, Venue.id == VenueStaff.venue_id)
+        .where(
+            VenueStaff.user_id == user.id,
+            VenueStaff.accepted_at.is_(None),
+            Venue.archived_at.is_(None),
+        )
+        .order_by(Venue.name, Venue.id)
+    )
+    return [StaffInvitation.model_validate(row) for row in rows]
+
+
+async def _lock_invitation(
+    db: AsyncSession, user: User, venue_id: int
+) -> tuple[User, VenueStaff]:
     await get_venue(db, venue_id, lock=True)
     # Lock the user first so invites at different venues cannot both be accepted.
     account = await db.get(User, user.id, with_for_update=True, populate_existing=True)
@@ -196,10 +213,22 @@ async def accept_staff(db: AsyncSession, user: User, venue_id: int) -> VenueStaf
     invitation = await db.get(VenueStaff, (venue_id, user.id), with_for_update=True)
     if not invitation or invitation.accepted_at:
         raise NotFoundError()
+    return account, invitation
+
+
+async def accept_staff(db: AsyncSession, user: User, venue_id: int) -> VenueStaff:
+    account, invitation = await _lock_invitation(db, user, venue_id)
     invitation.accepted_at = datetime.now(UTC)
     account.role = UserRole.STAFF
     await _save(db, invitation, "Staff already assigned")
     return invitation
+
+
+async def reject_staff(db: AsyncSession, user: User, venue_id: int) -> None:
+    _, invitation = await _lock_invitation(db, user, venue_id)
+    await db.delete(invitation)
+    await notify(db, venue_id)
+    await db.commit()
 
 
 async def remove_staff(

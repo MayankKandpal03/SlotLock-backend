@@ -13,6 +13,95 @@ from .support import POLICY, ApiCase, VenueCase, auth, keyed
 
 
 class Venues(VenueCase):
+    async def test_pending_invitations_are_private_and_rejectable(self):
+        inbox = "/venues/staff/invitations"
+        customer, owner = auth(self.customer), auth(self.owner)
+        other, _ = await self.account()
+        path = self.venue + "/staff"
+        data = {"user_id": self.user_id}
+        first = {"venue_id": self.venue_id, **self.venue_data}
+        self.venue_data["name"] = "West court"
+        second_id = await self.create_venue(self.owner)
+        second = f"/venues/{second_id}/staff"
+        self.assertEqual((await self.client.get(inbox, headers=customer)).json(), [])
+        for url in [path, second]:
+            self.assertEqual(
+                (await self.client.post(url, json=data, headers=owner)).status_code, 201
+            )
+        pending = (await self.client.get(inbox, headers=customer)).json()
+        self.assertCountEqual(
+            pending, [first, {"venue_id": second_id, **self.venue_data}]
+        )
+        self.assertEqual((await self.client.get(inbox, headers=auth(other))).json(), [])
+        reject = path + "/reject"
+        self.assertEqual((await self.client.get(inbox, headers=owner)).status_code, 403)
+        self.assertEqual(
+            (await self.client.post(reject, headers=owner)).status_code, 403
+        )
+        self.assertEqual(
+            (await self.client.post(reject, headers=auth(other))).status_code, 404
+        )
+        self.assertEqual(
+            (await self.client.post(reject, headers=customer)).status_code, 204
+        )
+        self.assertEqual(
+            (await self.client.post(reject, headers=customer)).status_code, 404
+        )
+        self.assertEqual((await self.client.get(path, headers=owner)).json(), [])
+        self.assertEqual(
+            (await self.client.get(inbox, headers=customer)).json(),
+            [{"venue_id": second_id, **self.venue_data}],
+        )
+        self.assertEqual(
+            (await self.client.get("/me", headers=customer)).json()["role"], "user"
+        )
+        self.assertEqual(
+            (await self.client.post(path, json=data, headers=owner)).status_code, 201
+        )
+        removed = await self.client.delete(f"{second}/{self.user_id}", headers=owner)
+        self.assertEqual(removed.status_code, 204)
+        self.assertEqual(
+            (await self.client.get(inbox, headers=customer)).json(), [first]
+        )
+        await self.client.delete(self.venue, headers=owner)
+        self.assertEqual((await self.client.get(inbox, headers=customer)).json(), [])
+        self.assertEqual(
+            (await self.client.post(reject, headers=customer)).status_code, 404
+        )
+
+    async def test_one_invitation_has_only_one_outcome(self):
+        staff = self.venue + "/staff"
+        customer = auth(self.customer)
+        await self.client.post(
+            staff, json={"user_id": self.user_id}, headers=auth(self.owner)
+        )
+        accepted, rejected = await asyncio.gather(
+            self.client.post(staff + "/accept", headers=customer),
+            self.client.post(staff + "/reject", headers=customer),
+        )
+        self.assertIn(
+            (accepted.status_code, rejected.status_code), [(200, 403), (404, 204)]
+        )
+        roster = (await self.client.get(staff, headers=auth(self.owner))).json()
+        role = (await self.client.get("/me", headers=customer)).json()["role"]
+        if accepted.status_code == 200:
+            self.assertEqual(role, "staff")
+            self.assertIsNotNone(roster[0]["accepted_at"])
+        else:
+            self.assertEqual(role, "user")
+            self.assertEqual(roster, [])
+            await self.invite()
+        self.assertEqual(
+            (
+                await self.client.get("/venues/staff/invitations", headers=customer)
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            (await self.client.post(staff + "/reject", headers=customer)).status_code,
+            403,
+        )
+
     async def test_catalog_scope_and_pagination(self):
         headers = auth(self.customer)
         result = await self.client.get(self.venue, headers=headers)
@@ -221,12 +310,12 @@ class Operations(ApiCase):
                     denied = await self.client.request(method, url)
                     self.assertEqual(denied.status_code, 401)
                     self.assertEqual(denied.headers["www-authenticate"], "Bearer")
-        self.assertEqual(protected, 30)
+        self.assertEqual(protected, 32)
 
     async def test_docs_routes_health_and_metrics(self):
         self.assertEqual((await self.client.get("/docs")).status_code, 200)
         schema = (await self.client.get("/openapi.json")).json()
-        self.assertEqual(sum(len(ops) for ops in schema["paths"].values()), 41)
+        self.assertEqual(sum(len(ops) for ops in schema["paths"].values()), 43)
         self.assertIn(
             "Idempotency-Key",
             [p["name"] for p in schema["paths"]["/confirm"]["post"]["parameters"]],
