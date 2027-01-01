@@ -80,6 +80,14 @@ Use private PostgreSQL and Redis URLs, distinct signing keys and
 `COOKIE_SECURE=true`. Set `APP_URL` and `CORS_ORIGINS` to the exact HTTPS
 frontend origin without a trailing slash. The image sets its own Python path.
 
+Behind a proxy, set [`FORWARDED_ALLOW_IPS`](https://www.uvicorn.org/settings/#http)
+to a comma-separated list of verified proxy IPs or dedicated proxy subnets.
+Uvicorn trusts loopback by default. For a separate Caddy container, include
+its address on the API network. Avoid `*` on a public API. Sign in from two
+different networks and compare the `ip` fields returned by authenticated
+`GET /auth/sessions`. If both show the proxy address, they share a sign-in
+rate limit.
+
 Read [Migrations](#migrations) before upgrading an existing database.
 Railway runs the [pre-deploy command](https://docs.railway.com/deployments/pre-deploy-command)
 in a separate container. An error blocks that deployment. The [image command](https://docs.railway.com/deployments/start-command)
