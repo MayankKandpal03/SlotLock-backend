@@ -60,6 +60,43 @@ for delivery failures. Restarting the server can interrupt pending deliveries.
 The link targets `APP_URL/reset-password?token=…` and expires after 15 minutes.
 The frontend submits `token` and `new_password` to `POST /auth/reset_password`.
 
+## Docker on Railway
+
+Use the root of the `slotlock-backend` branch. The [Dockerfile](Dockerfile)
+builds the locked Python 3.13 environment and includes the migration scripts.
+Configure these settings on the **API service**.
+
+| Setting | Value |
+| --- | --- |
+| Builder and path | Dockerfile at the repository root |
+| Custom build command | Leave empty |
+| Pre-deploy command | `alembic upgrade head` |
+| Custom start command | Leave empty. Clear any previous Railpack override. |
+| Healthcheck path | `/readyz` |
+| Port | Railway's `PORT`, default `8000`. Match the domain's target port. |
+
+Supply the runtime variables from [the example](.env.example) in Railway.
+Use private PostgreSQL and Redis URLs, distinct signing keys and
+`COOKIE_SECURE=true`. Set `APP_URL` and `CORS_ORIGINS` to the exact HTTPS
+frontend origin without a trailing slash. The image sets its own Python path.
+
+Read [Migrations](#migrations) before upgrading an existing database.
+Railway runs the [pre-deploy command](https://docs.railway.com/deployments/pre-deploy-command)
+in a separate container. An error blocks that deployment. The [image command](https://docs.railway.com/deployments/start-command)
+starts Uvicorn with `app.main:app` on `0.0.0.0` and the selected port.
+Restarting or scaling the API does not run migrations. Check the response
+body at `/readyz` for both `postgres` and `redis` reporting `ok`.
+
+For a local Docker check, point a private env file at a disposable database
+and Redis reachable from the container. The example below assumes both
+services are on an existing `slotlock` Docker network.
+
+```sh
+docker build -t slotlock-api .
+docker run --rm --network slotlock --env-file .env.docker slotlock-api alembic upgrade head
+docker run --rm --network slotlock --name backend --env-file .env.docker -e PORT=8000 -p 127.0.0.1:8000:8000 slotlock-api
+```
+
 ## Migrations
 
 Use PostgreSQL 13+ with the ability to install `btree_gist` or ask the database
